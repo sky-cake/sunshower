@@ -7,6 +7,7 @@
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
+        android:background="@color/surface_dim"
         android:layout_weight="1">
 
         <org.ayasequart.sunshower.edit.OverlayView
@@ -17,6 +18,7 @@
 
     <TextView
         android:id="@+id/editor_status"
+        style="@style/Status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingStart="16dp"
@@ -24,6 +26,7 @@
         android:textSize="14sp" />
 
     <LinearLayout
+        android:id="@+id/palette_controls"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
@@ -34,10 +37,10 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:layout_marginStart="8dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="@string/undo"
-            android:src="@drawable/ic_undo"
-            android:tint="@color/white" />
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/delete_shape"
+            android:src="@drawable/ic_delete"
+            android:tint="@color/action_text" />
 
         <HorizontalScrollView
             android:layout_width="0dp"
@@ -81,6 +84,8 @@
 
     <LinearLayout
         android:id="@+id/crop_bar"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
@@ -105,6 +110,7 @@
 
         <Button
             android:id="@+id/crop_apply_button"
+            style="@style/ActionButton.Primary"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/crop_apply" />
@@ -113,7 +119,8 @@
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:scrollbars="none">
+        android:fillViewport="true"
+        android:scrollbars="horizontal">
 
         <LinearLayout
             android:id="@+id/tools_row"
@@ -125,12 +132,14 @@
 
             <Button
                 android:id="@+id/crop_button"
+                android:layout_weight="1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/crop" />
 
             <Button
                 android:id="@+id/draw_button"
+                android:layout_weight="1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
@@ -138,6 +147,7 @@
 
             <Button
                 android:id="@+id/add_rect_button"
+                android:layout_weight="1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
@@ -145,6 +155,7 @@
 
             <Button
                 android:id="@+id/add_border_button"
+                android:layout_weight="1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
@@ -154,6 +165,7 @@
 
     <LinearLayout
         android:id="@+id/actions_row"
+        android:paddingTop="8dp"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
@@ -170,9 +182,10 @@
 
         <Button
             android:id="@+id/save_button"
+            style="@style/ActionButton.Primary"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:text="@string/save" />
     </LinearLayout>

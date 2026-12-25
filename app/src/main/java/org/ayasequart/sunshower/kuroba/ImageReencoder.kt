@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
+import org.ayasequart.sunshower.edit.ImageDimensions
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -15,7 +16,6 @@ import kotlin.math.min
 object ImageReencoder {
 
     private const val PIXEL_DIFF = 5
-    private const val MAX_REDUCE_PERCENT = 95
 
     private val PNG_HEADER = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
     private val JPEG_HEADER = byteArrayOf(-1, -40)
@@ -85,8 +85,8 @@ object ImageReencoder {
 
         val matrix = Matrix()
         if (options.reducePercent > 0) {
-            val scale = (100f - options.reducePercent.coerceAtMost(MAX_REDUCE_PERCENT)) / 100f
-            matrix.setScale(scale, scale)
+            val size = ImageDimensions(source.width, source.height).reduced(options.reducePercent)
+            matrix.setScale(size.width.toFloat() / source.width, size.height.toFloat() / source.height)
         }
         if (rotateDegrees != 0f) {
             matrix.postRotate(rotateDegrees)

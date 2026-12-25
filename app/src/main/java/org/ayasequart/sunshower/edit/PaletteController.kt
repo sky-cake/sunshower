@@ -7,6 +7,7 @@ import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.graphics.ColorUtils
 import org.ayasequart.sunshower.R
 
 class PaletteController(
@@ -18,7 +19,7 @@ class PaletteController(
     var selectedColor: Int = PALETTE.first()
         private set
 
-    private val paletteSwatches = ArrayList<Pair<View, GradientDrawable>>()
+    private val paletteSwatches = ArrayList<TextView>()
     private val recentSwatchViews = ArrayList<View>()
     private val recentColors = ArrayList<Int>()
 
@@ -32,21 +33,22 @@ class PaletteController(
             recentColors.add(color)
             recentSwatchViews.add(createSwatch(color, density).also { row.addView(it) })
         }
-        paletteSwatches.first().second.setStroke((3 * density).toInt(), android.graphics.Color.WHITE)
+        highlightSwatch(paletteSwatches.first())
     }
 
     private fun createPickerSwatch(density: Float): View {
         val rainbow = TextView(context)
-        val lp = LinearLayout.LayoutParams((44 * density).toInt(), (44 * density).toInt())
+        val lp = LinearLayout.LayoutParams((48 * density).toInt(), (48 * density).toInt())
         lp.marginEnd = (8 * density).toInt()
         rainbow.layoutParams = lp
         rainbow.gravity = Gravity.CENTER
         rainbow.text = "+"
+        rainbow.contentDescription = context.getString(R.string.color_picker_title)
+        rainbow.isFocusable = true
         rainbow.setTextColor(android.graphics.Color.WHITE)
         rainbow.textSize = 22f
         rainbow.background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = 8 * density
+            shape = GradientDrawable.OVAL
             orientation = GradientDrawable.Orientation.LEFT_RIGHT
             colors = intArrayOf(
                 0xFFE53935.toInt(),
@@ -62,28 +64,34 @@ class PaletteController(
 
     private fun createSwatch(color: Int, density: Float): View {
         val shape = GradientDrawable()
-        shape.shape = GradientDrawable.RECTANGLE
-        shape.cornerRadius = 8 * density
+        shape.shape = GradientDrawable.OVAL
+        shape.setStroke(density.toInt().coerceAtLeast(1), context.getColor(R.color.outline))
         shape.setColor(color)
-        val swatch = View(context)
-        val lp = LinearLayout.LayoutParams((44 * density).toInt(), (44 * density).toInt())
+        val swatch = TextView(context).apply {
+            gravity = Gravity.CENTER
+            textSize = 20f
+            setTextColor(if (ColorUtils.calculateLuminance(color) > 0.18) Color.BLACK else Color.WHITE)
+            contentDescription = context.getString(R.string.color_swatch, color and 0xffffff)
+            isFocusable = true
+        }
+        val lp = LinearLayout.LayoutParams((48 * density).toInt(), (48 * density).toInt())
         lp.marginEnd = (8 * density).toInt()
         swatch.layoutParams = lp
         swatch.background = shape
         swatch.setOnClickListener {
             selectedColor = color
-            highlightSwatch(shape, density)
+            highlightSwatch(swatch)
             onColorChanged(color)
         }
-        paletteSwatches.add(swatch to shape)
+        paletteSwatches.add(swatch)
         return swatch
     }
 
-    private fun highlightSwatch(shape: GradientDrawable, density: Float) {
-        for ((_, s) in paletteSwatches) {
-            s.setStroke((2 * density).toInt(), android.graphics.Color.TRANSPARENT)
+    private fun highlightSwatch(selected: TextView) {
+        for (swatch in paletteSwatches) {
+            swatch.isSelected = swatch == selected
+            swatch.text = if (swatch.isSelected) "✓" else ""
         }
-        shape.setStroke((3 * density).toInt(), android.graphics.Color.WHITE)
     }
 
     private fun addCustomSwatch(color: Int) {
@@ -100,11 +108,7 @@ class PaletteController(
         for (v in old) {
             row.removeView(v)
         }
-        for (i in paletteSwatches.indices.reversed()) {
-            if (paletteSwatches[i].first in old) {
-                paletteSwatches.removeAt(i)
-            }
-        }
+        paletteSwatches.removeAll { it in old }
         recentSwatchViews.clear()
         val density = context.resources.displayMetrics.density
         for (color in recentColors) {
@@ -170,8 +174,7 @@ class PaletteController(
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
-        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setTextColor(Color.WHITE)
-        dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.WHITE)
+        dialog.window?.setBackgroundDrawableResource(R.drawable.popup_card)
     }
 
     companion object {

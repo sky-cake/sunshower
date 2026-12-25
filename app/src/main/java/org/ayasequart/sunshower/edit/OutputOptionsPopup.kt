@@ -1,19 +1,13 @@
 package org.ayasequart.sunshower.edit
 
-import android.graphics.Bitmap
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.view.Gravity
+import android.app.AlertDialog
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Spinner
 import android.widget.TextView
 import org.ayasequart.sunshower.R
 
@@ -21,7 +15,6 @@ object OutputOptionsPopup {
 
     fun showImageOptions(
         activity: android.app.Activity,
-        sourceFormat: Bitmap.CompressFormat?,
         sourceWidth: Int,
         sourceHeight: Int,
         initial: ImageOutputOptions,
@@ -51,17 +44,8 @@ object OutputOptionsPopup {
             { activity.getString(R.string.quality_value, it + 1) }
         )
 
-        fun reduceLabel(progress: Int): String {
-            val w = sourceWidth.coerceAtLeast(1)
-            val h = sourceHeight.coerceAtLeast(1)
-            val outW = w * (100 - progress) / 100
-            val outH = h * (100 - progress) / 100
-            return activity.getString(R.string.reduce_value_dims, w, h, outW, outH)
-        }
-        val reduceRow = builder.addSliderRow(
-            activity.getString(R.string.reduce_label),
-            95, initial.reducePercent.coerceIn(0, 95), ::reduceLabel
-        )
+        val reduceRow = builder.addResizeRow(initial.reducePercent)
+        reduceRow.setSource(sourceWidth, sourceHeight)
 
         fun updateVisibility() {
             qualityRow.container.visibility =
@@ -80,12 +64,13 @@ object OutputOptionsPopup {
         formatRow.setOnCheckedListener { updateVisibility() }
         updateVisibility()
 
-        builder.finish(activity.getString(R.string.cancel), activity.getString(R.string.ok)) {
+        builder.finish {
             onOk(
                 ImageOutputOptions(
                     format = formatRow.checkedIndex(),
                     jpegQuality = qualityRow.bar.progress + 1,
-                    reducePercent = reduceRow.bar.progress
+                    reducePercent = if (formatRow.checkedIndex() == ImageOutputOptions.AS_IS) 0
+                        else reduceRow.percent
                 )
             )
         }
@@ -104,10 +89,6 @@ object OutputOptionsPopup {
             return if (idx < 0) 0 else idx
         }
 
-        fun setEnabled(index: Int, enabled: Boolean) {
-            if (index in ids.indices) group.getChildAt(index).isEnabled = enabled
-        }
-
         fun setOnCheckedListener(listener: () -> Unit) {
             group.setOnCheckedChangeListener { _, _ -> listener() }
         }
@@ -117,87 +98,22 @@ object OutputOptionsPopup {
 
     private class CardBuilder(private val activity: android.app.Activity) {
 
-        val card = LinearLayout(activity)
+        private val card = LinearLayout(activity)
 
         init {
-            val density = activity.resources.displayMetrics.density
             card.orientation = LinearLayout.VERTICAL
-            val pad = (16 * density).toInt()
-            card.setPadding(pad, pad, pad, pad / 2)
-            card.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 12 * density
-                setColor(0xFF212121.toInt())
-                setStroke((1 * density).toInt(), 0xFF3A3A3A.toInt())
-            }
-            card.addView(
-                TextView(activity).apply {
-                    text = activity.getString(R.string.output_options)
-                    textSize = 18f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(0xFFFAFAFA.toInt())
-                },
-                linearLp().also { it.bottomMargin = (10 * density).toInt() }
-            )
+            val pad = (20 * density()).toInt()
+            card.setPadding(pad, 0, pad, pad / 2)
         }
 
-        fun finish(cancelText: String, okText: String, onOk: () -> Unit) {
-            val density = activity.resources.displayMetrics.density
-            val content = activity.findViewById<FrameLayout>(android.R.id.content)
-            val scrim = FrameLayout(activity).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                setBackgroundColor(0x88000000.toInt())
-                isClickable = true
-                isFocusable = true
-            }
-            val holder = FrameLayout(activity).apply {
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            }
-            holder.addView(
-                card,
-                FrameLayout.LayoutParams(
-                    (340 * density).toInt(),
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.CENTER
-                )
-            )
-            scrim.addView(holder)
-
-            val buttons = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            val cancel = Button(activity).apply {
-                text = cancelText
-                setOnClickListener { content.removeView(scrim) }
-            }
-            val ok = Button(activity).apply {
-                text = okText
-                setOnClickListener {
-                    content.removeView(scrim)
-                    onOk()
-                }
-            }
-            buttons.addView(
-                cancel,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            )
-            buttons.addView(
-                ok,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    .also { it.leftMargin = (8 * density).toInt() }
-            )
-            card.addView(
-                buttons,
-                linearLp().also { it.topMargin = (14 * density).toInt() }
-            )
-            scrim.setOnClickListener { content.removeView(scrim) }
-            content.addView(scrim)
+        fun finish(onOk: () -> Unit) {
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.output_options)
+                .setView(ScrollView(activity).apply { addView(card) })
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.ok) { _, _ -> onOk() }
+                .show()
+                .window?.setBackgroundDrawableResource(R.drawable.popup_card)
         }
 
         fun addRadioRow(label: String, options: List<String>): RadioRow {
@@ -208,7 +124,8 @@ object OutputOptionsPopup {
             for (option in options) {
                 val radio = RadioButton(activity)
                 radio.text = option
-                radio.textSize = 13f
+                radio.textSize = 14f
+                radio.minHeight = (48 * density()).toInt()
                 radio.id = View.generateViewId()
                 ids.add(radio.id)
                 group.addView(
@@ -220,22 +137,10 @@ object OutputOptionsPopup {
             return RadioRow(group, ids)
         }
 
-        fun addSpinnerRow(label: String, options: List<String>, initialIndex: Int): Spinner {
-            addSmallLabel(label)
-            val spinner = Spinner(activity)
-            val adapter = ArrayAdapter(activity, android.R.layout.simple_spinner_item, options)
-            adapter.setDropDownViewResource(R.layout.spinner_dropdown_item)
-            spinner.adapter = adapter
-            spinner.setPopupBackgroundDrawable(
-                GradientDrawable().apply {
-                    setColor(0xFF2C2C2C.toInt())
-                    cornerRadius = 8 * density()
-                    setStroke((1 * density()).toInt(), 0xFF4A4A4A.toInt())
-                }
-            )
-            spinner.setSelection(initialIndex.coerceIn(0, options.size - 1))
-            card.addView(spinner, linearLp().also { it.topMargin = (2 * density()).toInt() })
-            return spinner
+        fun addResizeRow(initialPercent: Int): ResizeControl {
+            val row = activity.layoutInflater.inflate(R.layout.reduce_row, card, false)
+            card.addView(row)
+            return ResizeControl(row, initialPercent)
         }
 
         fun addSliderRow(
@@ -252,17 +157,19 @@ object OutputOptionsPopup {
                 TextView(activity).apply {
                     text = label
                     textSize = 14f
-                    setTextColor(0xFFBDBDBD.toInt())
+                    setTextColor(activity.getColor(R.color.text_dim))
                 },
                 linearLp()
             )
             val value = TextView(activity).apply {
-                textSize = 13f
-                setTextColor(0xFFFAFAFA.toInt())
+                textSize = 16f
+                setTextColor(activity.getColor(R.color.accent))
                 text = labelFor(initialProgress)
             }
             container.addView(value, linearLp())
             val bar = SeekBar(activity)
+            bar.minimumHeight = (48 * density).toInt()
+            bar.contentDescription = label
             bar.max = max
             bar.progress = initialProgress
             bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -286,7 +193,7 @@ object OutputOptionsPopup {
             val view = TextView(activity)
             view.text = label
             view.textSize = 14f
-            view.setTextColor(0xFFBDBDBD.toInt())
+            view.setTextColor(activity.getColor(R.color.text_dim))
             card.addView(view, linearLp().also { it.topMargin = (10 * density).toInt() })
         }
 

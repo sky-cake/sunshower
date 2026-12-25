@@ -10,11 +10,14 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.ImageButton
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -40,12 +43,18 @@ class EditorActivity : ComponentActivity() {
     private lateinit var borderRow: View
     private lateinit var strokeBar: SeekBar
     private lateinit var palette: PaletteController
-    private lateinit var paletteRow: View
+    private lateinit var paletteControls: View
     private lateinit var toolsRow: View
     private lateinit var actionsRow: View
     private lateinit var cropBar: View
     private lateinit var optionsButton: Button
     private lateinit var drawButton: Button
+    private lateinit var deleteButton: ImageButton
+    private val toolBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (overlayView.isCropMode()) cancelCrop() else exitDrawMode()
+        }
+    }
 
     private var sourceUri: Uri? = null
     private var sourceFormat: Bitmap.CompressFormat? = null
@@ -72,10 +81,13 @@ class EditorActivity : ComponentActivity() {
         cropBar = findViewById(R.id.crop_bar)
         optionsButton = findViewById(R.id.options_button)
         drawButton = findViewById(R.id.draw_button)
-        findViewById<View>(android.R.id.content).applySystemBarInsets(
-            extraBottomPx = (24 * resources.displayMetrics.density).toInt()
-        )
-        paletteRow = findViewById(R.id.palette_row)
+        findViewById<View>(android.R.id.content).applySystemBarInsets()
+        onBackPressedDispatcher.addCallback(this, toolBack)
+        paletteControls = findViewById(R.id.palette_controls)
+        deleteButton = findViewById(R.id.delete_button)
+        deleteButton.isEnabled = false
+        overlayView.onSelectionChanged = { deleteButton.isEnabled = it }
+        overlayView.onUndoAvailable = { deleteButton.isEnabled = it }
         palette = PaletteController(this, findViewById(R.id.palette_row)) {
             overlayView.updateSelectedColor(it)
             overlayView.setDrawColor(it)
@@ -94,7 +106,7 @@ class EditorActivity : ComponentActivity() {
             hasBorder = true
             borderRow.visibility = View.VISIBLE
         }
-        findViewById<View>(R.id.delete_button).setOnClickListener {
+        deleteButton.setOnClickListener {
             if (overlayView.isDrawMode()) {
                 overlayView.undoLastStroke()
             } else {
@@ -114,10 +126,7 @@ class EditorActivity : ComponentActivity() {
 
             override fun onStopTrackingTouch(bar: SeekBar) {}
         })
-        findViewById<Button>(R.id.crop_cancel_button).setOnClickListener {
-            overlayView.cancelCrop()
-            setCropUi(false)
-        }
+        findViewById<Button>(R.id.crop_cancel_button).setOnClickListener { cancelCrop() }
         findViewById<Button>(R.id.crop_apply_button).setOnClickListener { applyCrop() }
         val aspectSpinner = findViewById<Spinner>(R.id.crop_aspect_spinner)
         val aspects = listOf<Float?>(
@@ -158,13 +167,22 @@ class EditorActivity : ComponentActivity() {
         setCropUi(true)
     }
 
+    private fun cancelCrop() {
+        overlayView.cancelCrop()
+        setCropUi(false)
+    }
+
     private fun toggleDraw() {
         if (overlayView.isDrawMode()) {
             exitDrawMode()
         } else {
             overlayView.setDrawMode(true)
             overlayView.setDrawColor(palette.selectedColor)
+            toolBack.isEnabled = true
+            drawButton.isSelected = true
             drawButton.setText(R.string.done)
+            deleteButton.setImageResource(R.drawable.ic_undo)
+            deleteButton.contentDescription = getString(R.string.undo_stroke)
             borderRow.visibility = View.VISIBLE
         }
     }
@@ -172,13 +190,18 @@ class EditorActivity : ComponentActivity() {
     private fun exitDrawMode() {
         if (overlayView.isDrawMode()) {
             overlayView.setDrawMode(false)
+            toolBack.isEnabled = false
+            drawButton.isSelected = false
             drawButton.setText(R.string.draw)
+            deleteButton.setImageResource(R.drawable.ic_delete)
+            deleteButton.contentDescription = getString(R.string.delete_shape)
             borderRow.visibility = if (hasBorder) View.VISIBLE else View.GONE
         }
     }
 
     private fun setCropUi(cropping: Boolean) {
-        paletteRow.visibility = if (cropping) View.GONE else View.VISIBLE
+        toolBack.isEnabled = cropping
+        paletteControls.visibility = if (cropping) View.GONE else View.VISIBLE
         toolsRow.visibility = if (cropping) View.GONE else View.VISIBLE
         actionsRow.visibility = if (cropping) View.GONE else View.VISIBLE
         borderRow.visibility =
@@ -227,13 +250,12 @@ class EditorActivity : ComponentActivity() {
 
     private fun showOptions() {
         if (!isGif) {
-            val current = fullFrame ?: frames?.firstOrNull()
+            val current = fullFrame ?: frames?.firstOrNull() ?: return
             val initial = imageOptions ?: ImageOutputOptions.defaults()
             OutputOptionsPopup.showImageOptions(
                 this,
-                sourceFormat,
-                current?.width ?: 0,
-                current?.height ?: 0,
+                current.width,
+                current.height,
                 initial
             ) { imageOptions = it }
         }
@@ -305,62 +327,35 @@ class EditorActivity : ComponentActivity() {
     }
 
     private fun save() {
-        if (isGif) saveGif() else saveImage()
-    }
-
-    private fun saveImage() {
-        val base = fullFrame ?: frames?.first() ?: return
+        val uri = sourceUri ?: return
+        val base = fullFrame ?: frames?.firstOrNull() ?: return
+        val drawing = overlayView.snapshotOverlays()
+        val gif = isGif
+        val crop = cropRect?.let { RectF(it) }
+        val options = imageOptions
+        val originalFormat = sourceFormat
         busy = true
+        savedMessage.clear()
         optionsButton.isEnabled = false
         busySpinner.show()
-        lifecycleScope.launch(Dispatchers.IO) {
+        lifecycleScope.launch {
             try {
-                val opts = imageOptions
-                val target = base.copy(base.config ?: Bitmap.Config.ARGB_8888, true)
-                overlayView.drawOverlays(Canvas(target), target.width, target.height)
-                var out = target
-                if (opts != null && opts.reducePercent > 0) {
-                    out = ImageReencoder.reencode(
-                        out,
-                        KurobaOptions(
-                            fileName = "",
-                            changeChecksum = false,
-                            fixExif = false,
-                            removeMetadata = false,
-                            reencodeType = opts.format,
-                            jpegQuality = opts.jpegQuality,
-                            reducePercent = opts.reducePercent
-                        ),
-                        0f
-                    )
+                val savedUri = withContext(Dispatchers.IO) {
+                    val name = uriBaseName(uri.displayName(this@EditorActivity))
+                        ?: SettingsStore.DEFAULT_FILE_NAME
+                    if (gif) {
+                        saveGif(uri, name, drawing, crop)
+                    } else {
+                        saveImage(base, name, drawing, options, originalFormat)
+                    }
                 }
-                val format = when (opts?.format) {
-                    ImageOutputOptions.AS_JPEG -> Bitmap.CompressFormat.JPEG
-                    ImageOutputOptions.AS_PNG -> Bitmap.CompressFormat.PNG
-                    else -> sourceFormat ?: Bitmap.CompressFormat.PNG
-                }
-                val isJpeg = format == Bitmap.CompressFormat.JPEG
-                val ext = when (format) {
-                    Bitmap.CompressFormat.JPEG -> "jpg"
-                    Bitmap.CompressFormat.WEBP -> "webp"
-                    else -> "png"
-                }
-                val mime = when (format) {
-                    Bitmap.CompressFormat.JPEG -> "image/jpeg"
-                    Bitmap.CompressFormat.WEBP -> "image/webp"
-                    else -> "image/png"
-                }
-                val quality = if (isJpeg) (opts?.jpegQuality ?: 100) else 100
-                val bytes = ByteArrayOutputStream().also {
-                    out.compress(format, quality, it)
-                }.toByteArray()
-                GifSaver.saveBytes(this@EditorActivity, bytes, "${sourceNameBase()}.$ext", mime)
-                withContext(Dispatchers.Main) { onSaved() }
+                if (savedUri == null) statusText.setText(R.string.save_failed)
+                else savedMessage.show(getString(R.string.saved))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    statusText.text =
-                        getString(R.string.save_failed_reason, e.message ?: e.javaClass.simpleName)
-                }
+                statusText.text =
+                    getString(R.string.save_failed_reason, e.message ?: e.javaClass.simpleName)
             } finally {
                 busy = false
                 optionsButton.isEnabled = true
@@ -369,46 +364,68 @@ class EditorActivity : ComponentActivity() {
         }
     }
 
-    private fun saveGif() {
-        val uri = sourceUri ?: return
-        busy = true
-        busySpinner.show()
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                val settings = SettingsStore.load(this@EditorActivity)
-                val src = GifReader.read(contentResolver, uri, settings.shortSide)
-                val dir = File(cacheDir, "edit_frames").also { it.deleteRecursively(); it.mkdirs() }
-                val crop = cropRect
-                src.frames.forEachIndexed { i, f ->
-                    var target = f.copy(f.config ?: Bitmap.Config.ARGB_8888, true)
-                    if (crop != null) {
-                        target = cropBitmap(target, crop)
-                    }
-                    overlayView.drawOverlays(Canvas(target), target.width, target.height)
-                    File(dir, "frame_%04d.jpg".format(i)).outputStream().use {
-                        target.compress(Bitmap.CompressFormat.JPEG, 90, it)
-                    }
-                }
-                val bytes = GifSaver.encodeFrames(
-                    this@EditorActivity,
-                    dir,
-                    src.frames.size,
-                    src.delaysCentis,
-                    src.loopCount,
-                    true
-                )
-                GifSaver.saveBytes(this@EditorActivity, bytes, "${sourceNameBase()}.gif", "image/gif")
-                withContext(Dispatchers.Main) { onSaved() }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    statusText.text =
-                        getString(R.string.save_failed_reason, e.message ?: e.javaClass.simpleName)
-                }
-            } finally {
-                busy = false
-                busySpinner.hide()
+    private fun saveImage(
+        base: Bitmap,
+        name: String,
+        drawing: OverlayView.Drawing,
+        opts: ImageOutputOptions?,
+        originalFormat: Bitmap.CompressFormat?
+    ): Uri? {
+        val target = base.copy(base.config ?: Bitmap.Config.ARGB_8888, true)
+        drawing.draw(Canvas(target), target.width.toFloat(), target.height.toFloat())
+        var out = target
+        if (opts != null && opts.reducePercent > 0) {
+            out = ImageReencoder.reencode(
+                out,
+                KurobaOptions(
+                    fileName = "",
+                    changeChecksum = false,
+                    fixExif = false,
+                    removeMetadata = false,
+                    reencodeType = opts.format,
+                    jpegQuality = opts.jpegQuality,
+                    reducePercent = opts.reducePercent
+                ),
+                0f
+            )
+        }
+        val format = when (opts?.format) {
+            ImageOutputOptions.AS_JPEG -> Bitmap.CompressFormat.JPEG
+            ImageOutputOptions.AS_PNG -> Bitmap.CompressFormat.PNG
+            else -> originalFormat ?: Bitmap.CompressFormat.PNG
+        }
+        val ext = when (format) {
+            Bitmap.CompressFormat.JPEG -> "jpg"
+            Bitmap.CompressFormat.WEBP -> "webp"
+            else -> "png"
+        }
+        val mime = when (format) {
+            Bitmap.CompressFormat.JPEG -> "image/jpeg"
+            Bitmap.CompressFormat.WEBP -> "image/webp"
+            else -> "image/png"
+        }
+        val quality = if (format == Bitmap.CompressFormat.JPEG) (opts?.jpegQuality ?: 100) else 100
+        val bytes = ByteArrayOutputStream().also {
+            if (!out.compress(format, quality, it)) return null
+        }.toByteArray()
+        return GifSaver.saveBytes(this, bytes, "$name.$ext", mime)
+    }
+
+    private fun saveGif(uri: Uri, name: String, drawing: OverlayView.Drawing, crop: RectF?): Uri? {
+        val settings = SettingsStore.load(this)
+        val src = GifReader.read(contentResolver, uri, settings.shortSide)
+        val dir = File(cacheDir, "edit_frames").also { it.deleteRecursively(); it.mkdirs() }
+        src.frames.forEachIndexed { i, f ->
+            var target = f.copy(f.config ?: Bitmap.Config.ARGB_8888, true)
+            if (crop != null) target = cropBitmap(target, crop)
+            drawing.draw(Canvas(target), target.width.toFloat(), target.height.toFloat())
+            File(dir, "frame_%04d.jpg".format(i)).outputStream().use {
+                if (!target.compress(Bitmap.CompressFormat.JPEG, 90, it)) return null
             }
         }
+        return GifSaver.saveFrames(
+            this, "$name.gif", dir, src.delaysCentis, src.loopCount, true
+        )
     }
 
     private fun cropBitmap(source: Bitmap, crop: RectF): Bitmap {
@@ -417,15 +434,6 @@ class EditorActivity : ComponentActivity() {
         val w = (crop.width() * source.width).roundToInt().coerceIn(2, source.width - l)
         val h = (crop.height() * source.height).roundToInt().coerceIn(2, source.height - t)
         return Bitmap.createBitmap(source, l, t, w, h)
-    }
-
-    private fun sourceNameBase(): String {
-        val uri = sourceUri ?: return SettingsStore.DEFAULT_FILE_NAME
-        return uriBaseName(uri.displayName(this)) ?: SettingsStore.DEFAULT_FILE_NAME
-    }
-
-    private fun onSaved() {
-        savedMessage.show(getString(R.string.saved))
     }
 
     companion object {

@@ -9,9 +9,11 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.content.ContentUris
 import android.content.Intent
 import android.provider.MediaStore
+import android.util.Log
 import android.util.Size
 import android.view.View
 import android.widget.ImageButton
@@ -32,12 +34,19 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import org.ayasequart.sunshower.gif.GifSaver
 import org.ayasequart.sunshower.settings.SettingsActivity
+import org.ayasequart.sunshower.settings.Settings
 import org.ayasequart.sunshower.settings.SettingsStore
+import org.ayasequart.sunshower.ui.StatusMessage
 import org.ayasequart.sunshower.ui.applySystemBarInsets
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executors
@@ -51,13 +60,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var settingsButton: ImageButton
     private lateinit var thumbnailView: ImageView
     private lateinit var statusText: TextView
+    private val savedMessage by lazy { StatusMessage(lifecycleScope, statusText) }
     private val cameraExecutor = Executors.newSingleThreadExecutor()
-    private var recording = false
+    private val cameraDispatcher = cameraExecutor.asCoroutineDispatcher()
+    @Volatile private var recording: Capture? = null
     private var latestGifUri: Uri? = null
     private var useFrontCamera = false
-    private var lastFrameMs = 0L
-    private var frameIndex = 0
-    private var frameDir: File? = null
+
+    private class Capture(val dir: File, val settings: Settings) {
+        var lastFrameMs = 0L
+        var frameCount = 0
+        var failure: Exception? = null
+    }
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -77,6 +91,10 @@ class MainActivity : ComponentActivity() {
         settingsButton = findViewById(R.id.settings_button)
         thumbnailView = findViewById(R.id.thumbnail_view)
         statusText = findViewById(R.id.status_text)
+        findViewById<View>(R.id.back_button).setOnClickListener {
+            onBackPressedDispatcher.onBackPressed()
+        }
+        thumbnailView.clipToOutline = true
         recordButton.setOnClickListener { toggleRecording() }
         switchCameraButton.setOnClickListener { toggleCamera() }
         settingsButton.setOnClickListener {
@@ -84,10 +102,7 @@ class MainActivity : ComponentActivity() {
         }
         thumbnailView.setOnClickListener { openLatestGif() }
         updateThumbnail()
-        val content = findViewById<View>(android.R.id.content)
-        content.applySystemBarInsets(
-            extraBottomPx = (24 * resources.displayMetrics.density).toInt()
-        )
+        findViewById<View>(android.R.id.content).applySystemBarInsets()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -95,6 +110,13 @@ class MainActivity : ComponentActivity() {
         } else {
             permissionLauncher.launch(Manifest.permission.CAMERA)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val settings = SettingsStore.load(this)
+        findViewById<TextView>(R.id.camera_summary).text =
+            getString(R.string.camera_summary, settings.shortSide, settings.fps)
     }
 
     private fun startCamera() {
@@ -135,7 +157,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openLatestGif() {
-        if (recording) return
+        if (recording != null) return
         val uri = latestGifUri ?: return
         try {
             startActivity(
@@ -210,39 +232,45 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleCamera() {
-        if (recording) {
-            Toast.makeText(this, R.string.stop, Toast.LENGTH_SHORT).show()
-            return
-        }
         useFrontCamera = !useFrontCamera
         startCamera()
     }
 
     private fun analyzeFrame(image: ImageProxy) {
-        if (!recording) {
+        val capture = recording
+        if (capture == null || capture.failure != null) {
             image.close()
             return
         }
-        val now = System.currentTimeMillis()
-        val interval = 1000 / SettingsStore.load(this).fps
-        if (now - lastFrameMs < interval) {
-            image.close()
-            return
+        try {
+            val bitmap = try {
+                val now = SystemClock.elapsedRealtime()
+                if (now - capture.lastFrameMs < 1000 / capture.settings.fps) return
+                capture.lastFrameMs = now
+                decodeFrame(image, capture.settings)
+            } finally {
+                image.close()
+            }
+            if (capture.frameCount == 0 && !capture.dir.mkdirs()) {
+                throw IOException("Cannot create frame directory")
+            }
+            val file = File(capture.dir, "frame_%04d.jpg".format(capture.frameCount))
+            file.outputStream().use {
+                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) {
+                    throw IOException("Cannot write camera frame")
+                }
+            }
+            val count = ++capture.frameCount
+            runOnUiThread {
+                if (recording === capture) statusText.text = getString(R.string.frames_captured, count)
+            }
+        } catch (e: Exception) {
+            capture.failure = e
+            runOnUiThread { if (recording === capture) stopRecording(capture) }
         }
-        lastFrameMs = now
-        val dir = frameDir
-        if (dir == null) {
-            image.close()
-            return
-        }
-        val bitmap = decodeFrame(image)
-        image.close()
-        val file = File(dir, "frame_%04d.jpg".format(frameIndex++))
-        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        runOnUiThread { statusText.text = getString(R.string.frames_captured, frameIndex) }
     }
 
-    private fun decodeFrame(image: ImageProxy): Bitmap {
+    private fun decodeFrame(image: ImageProxy, settings: Settings): Bitmap {
         val plane = image.planes[0]
         val width = image.width
         val height = image.height
@@ -285,11 +313,10 @@ class MainActivity : ComponentActivity() {
             }
             rotated = Bitmap.createBitmap(rotated, 0, 0, rotated.width, rotated.height, matrix, true)
         }
-        return scaleFrame(rotated)
+        return scaleFrame(rotated, settings)
     }
 
-    private fun scaleFrame(source: Bitmap): Bitmap {
-        val settings = SettingsStore.load(this)
+    private fun scaleFrame(source: Bitmap, settings: Settings): Bitmap {
         val targetAspect = SettingsStore.aspectRatio(settings.aspect)
         val srcAspect = source.width.toFloat() / source.height
         val cropW: Int
@@ -321,56 +348,78 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleRecording() {
-        if (recording) {
-            recording = false
-            recordButton.setBackgroundResource(R.drawable.shutter)
-            recordButton.contentDescription = getString(R.string.record)
-            val dir = frameDir
-            val count = frameIndex
-            if (dir == null || count == 0) {
-                statusText.setText(R.string.no_frames)
-                return
-            }
-            statusText.setText(R.string.encoding)
-            lifecycleScope.launch(Dispatchers.IO) {
-                val settings = SettingsStore.load(this@MainActivity)
-                val bytes = GifSaver.encodeFrames(
-                    this@MainActivity,
-                    dir,
-                    count,
-                    settings.fps,
-                    settings.loopMode,
-                    settings.loopCount,
-                    settings.dithering
-                )
-                val uri = GifSaver.saveBytes(this@MainActivity, bytes, "${settings.fileName}.gif", "image/gif")
-                withContext(Dispatchers.Main) {
-                    if (uri == null) {
-                        statusText.setText(R.string.save_failed)
-                    } else {
-                        statusText.setText(R.string.saved)
-                        statusText.postDelayed({
-                            if (statusText.text == getString(R.string.saved)) {
-                                statusText.text = ""
-                            }
-                        }, 2000)
-                        updateThumbnail(uri)
+        val capture = recording
+        if (capture != null) {
+            stopRecording(capture)
+            return
+        }
+        savedMessage.clear()
+        recording = Capture(File(cacheDir, "capture_${System.nanoTime()}"), SettingsStore.load(this))
+        settingsButton.isEnabled = false
+        switchCameraButton.isEnabled = false
+        recordButton.setBackgroundResource(R.drawable.shutter_recording)
+        recordButton.contentDescription = getString(R.string.stop)
+        statusText.setText(R.string.recording)
+    }
+
+    private fun stopRecording(capture: Capture) {
+        recording = null
+        recordButton.isEnabled = false
+        recordButton.alpha = 0.5f
+        recordButton.setBackgroundResource(R.drawable.shutter)
+        recordButton.contentDescription = getString(R.string.record)
+        statusText.setText(R.string.encoding)
+        lifecycleScope.launch {
+            try {
+                // Queue behind the last analyzer call, including its JPEG write.
+                val count = withContext(cameraDispatcher) {
+                    capture.failure?.let { throw it }
+                    capture.frameCount
+                }
+                if (count == 0) {
+                    statusText.setText(R.string.no_frames)
+                    return@launch
+                }
+                val settings = capture.settings
+                statusText.text = getString(R.string.encoding_progress, 0, count)
+                val uri = withContext(Dispatchers.IO) {
+                    GifSaver.saveCapture(
+                        this@MainActivity, "${settings.fileName}.gif", capture.dir, count,
+                        settings.fps, settings.loopMode, settings.loopCount, settings.dithering
+                    ) { done ->
+                        ensureActive()
+                        runOnUiThread {
+                            statusText.text = if (done == count) getString(R.string.saving_gif)
+                            else getString(R.string.encoding_progress, done, count)
+                        }
                     }
                 }
+                if (uri == null) {
+                    statusText.setText(R.string.save_failed)
+                } else {
+                    savedMessage.show(getString(R.string.saved))
+                    updateThumbnail(uri)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("MainActivity", "GIF capture failed", e)
+                statusText.text = getString(R.string.save_failed_reason, e.message ?: e.javaClass.simpleName)
+            } finally {
+                recordButton.isEnabled = true
+                recordButton.alpha = 1f
+                settingsButton.isEnabled = true
+                switchCameraButton.isEnabled = true
+                withContext(NonCancellable + Dispatchers.IO) { capture.dir.deleteRecursively() }
             }
-        } else {
-            frameDir = File(cacheDir, "capture_frames").also { it.deleteRecursively(); it.mkdirs() }
-            frameIndex = 0
-            lastFrameMs = 0L
-            recording = true
-            recordButton.setBackgroundResource(R.drawable.shutter_recording)
-            recordButton.contentDescription = getString(R.string.stop)
-            statusText.setText(R.string.recording)
         }
     }
 
     override fun onDestroy() {
+        val capture = recording
+        recording = null
+        if (capture != null) cameraExecutor.execute { capture.dir.deleteRecursively() }
         super.onDestroy()
-        cameraExecutor.shutdown()
+        cameraDispatcher.close()
     }
 }

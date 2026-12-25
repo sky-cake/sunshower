@@ -1,99 +1,60 @@
 <?xml version="1.0" encoding="utf-8"?>
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:fillViewport="true">
 
     <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:gravity="center"
+        style="@style/HomeContent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
         android:orientation="vertical"
-        android:padding="32dp">
-
-        <ImageView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginBottom="48dp"
-            android:adjustViewBounds="true"
-            android:contentDescription="@string/app_name"
-            android:maxHeight="220dp"
-            android:src="@drawable/logo" />
+        android:paddingStart="20dp"
+        android:paddingTop="20dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="24dp">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <Button
-                android:id="@+id/take_gif_button"
+            <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:text="@string/take_gif" />
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center_vertical"
+                android:letterSpacing="-0.03"
+                android:text="@string/app_name"
+                android:textColor="@color/text_bright"
+                android:textSize="28sp" />
 
-            <Button
-                android:id="@+id/edit_menu_button"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:text="@string/menu_image" />
+            <ImageButton
+                android:id="@+id/about_button"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="@drawable/round_button"
+                android:contentDescription="@string/about"
+                android:src="@drawable/ic_info"
+                android:tint="@color/text_dim" />
         </LinearLayout>
 
-        <LinearLayout
+        <include android:id="@+id/take_gif_button" layout="@layout/menu_item" />
+
+        <TextView
+            style="@style/SectionLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:orientation="horizontal">
+            android:layout_marginTop="28dp"
+            android:layout_marginBottom="4dp"
+            android:text="@string/edit_media" />
 
-            <Button
-                android:id="@+id/video_menu_button"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
-                android:text="@string/menu_video" />
-
-            <Button
-                android:id="@+id/audio_menu_button"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:text="@string/menu_audio" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/kuroba_menu_button"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
-                android:text="@string/kuroba" />
-
-            <Space
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
-        </LinearLayout>
+        <include android:id="@+id/edit_menu_button" layout="@layout/menu_item" />
+        <include android:id="@+id/video_menu_button" layout="@layout/menu_item" />
+        <include android:id="@+id/audio_menu_button" layout="@layout/menu_item" />
+        <include android:id="@+id/kuroba_menu_button" layout="@layout/menu_item" />
     </LinearLayout>
-
-    <ImageButton
-        android:id="@+id/about_button"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:layout_gravity="bottom|start"
-        android:layout_margin="16dp"
-        android:background="@android:color/transparent"
-        android:contentDescription="@string/about"
-        android:src="@drawable/ic_info"
-        android:tint="@color/text_dim" />
-</FrameLayout>
+</ScrollView>

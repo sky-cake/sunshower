@@ -1,0 +1,14 @@
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="#428EBBFF">
+    <item>
+        <selector>
+            <item android:state_enabled="false" android:drawable="@drawable/disabled_fill" />
+            <item android:state_selected="true" android:drawable="@drawable/primary_fill" />
+            <item>
+                <shape>
+                    <solid android:color="@color/control" />
+                    <corners android:radius="14dp" />
+                </shape>
+            </item>
+        </selector>
+    </item>
+</ripple>

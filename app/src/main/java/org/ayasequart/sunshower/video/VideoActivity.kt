@@ -3,47 +3,45 @@ package org.ayasequart.sunshower.video
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RectF
-import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.View
+import android.view.Gravity
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.ayasequart.sunshower.R
 import org.ayasequart.sunshower.edit.CropUtils
 import org.ayasequart.sunshower.edit.OverlayView
 import org.ayasequart.sunshower.edit.PaletteController
-import org.ayasequart.sunshower.settings.SettingsStore
 import org.ayasequart.sunshower.ui.BusySpinner
 import org.ayasequart.sunshower.ui.StatusMessage
-import org.ayasequart.sunshower.ui.applySystemBarInsets
+import org.ayasequart.sunshower.ui.setupScreenHeader
 import org.ayasequart.sunshower.util.durationText
-import org.ayasequart.sunshower.util.durationTextPrecise
+import org.ayasequart.sunshower.util.trimTimestamp
 import org.ayasequart.sunshower.util.displayName
 import org.ayasequart.sunshower.util.extForMime
 import org.ayasequart.sunshower.util.formatBytes
@@ -98,6 +96,18 @@ class VideoActivity : ComponentActivity() {
     private lateinit var trimPreview: OverlayView
     private lateinit var trimOverlay: TrimOverlayView
     private lateinit var trimTimeText: TextView
+    private lateinit var coarseButton: Button
+    private lateinit var fineButton: Button
+    private lateinit var trimBackButton: Button
+    private lateinit var trimResetButton: Button
+    private val trimBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            changeTrimWindow {
+                if (trimOverlay.mode == TrimMode.FINE) trimOverlay.focus(TrimMode.COARSE)
+                else trimOverlay.zoomOut()
+            }
+        }
+    }
     private lateinit var savedMessage: StatusMessage
     private var section = SECTION_VIDEO
 
@@ -107,17 +117,21 @@ class VideoActivity : ComponentActivity() {
     private var cropRect: RectF? = null
     private var decodedFrame: Bitmap? = null
     private var borderRowActive = false
+    private val cropBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = cancelCrop()
+    }
     private val busySpinner = BusySpinner(this)
     private var trimStartMs = 0L
     private var trimEndMs = -1L
-    private var trimRetriever: MediaMetadataRetriever? = null
-    private var frameTimesUs: LongArray = LongArray(0)
-    private var lastPreviewFrameMs = -1L
+    private var previews: VideoPreviewSource? = null
+    private var loadJob: Job? = null
+    private var firstFrameJob: Job? = null
+    private var lastPreviewFrameUs = -1L
+    private var exactPreviewShown = false
     private var trimPreviewJob: Job? = null
-    private var pendingPreviewMs = -1L
+    private var pendingPreviewUs = -1L
     private var settlePreviewJob: Job? = null
     private var thumbnailJob: Job? = null
-    private val retrieverMutex = Mutex()
 
     private var opusAvailable = false
     private var h264Available = false
@@ -130,16 +144,16 @@ class VideoActivity : ComponentActivity() {
             pickedUri = uri
             info = null
             onPicked(uri)
+        } else if (pickedUri == null) {
+            finish()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_video)
-        findViewById<View>(android.R.id.content).applySystemBarInsets(
-            extraTopPx = (24 * resources.displayMetrics.density).toInt(),
-            extraBottomPx = (16 * resources.displayMetrics.density).toInt()
-        )
+        setupScreenHeader()
+        onBackPressedDispatcher.addCallback(this, cropBack)
 
         statusText = findViewById(R.id.video_status)
         fileInfoText = findViewById(R.id.video_file_info)
@@ -313,14 +327,8 @@ class VideoActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        stopPreviews()
         super.onDestroy()
-        trimPreviewJob?.cancel()
-        trimPreviewJob = null
-        settlePreviewJob?.cancel()
-        settlePreviewJob = null
-        thumbnailJob?.cancel()
-        thumbnailJob = null
-        releaseTrimRetriever()
     }
 
     private fun setupCropControls() {
@@ -360,19 +368,18 @@ class VideoActivity : ComponentActivity() {
         videoCropApply.setOnClickListener {
             applyCrop()
         }
-        endCropUi()
+        setCropUi(false)
     }
 
     private fun beginCrop() {
         videoOverlay.beginCrop()
         cropAspectSpinner.setSelection(0)
-        videoCropButton.setText(R.string.crop_cancel)
-        videoCropApply.isEnabled = true
+        setCropUi(true)
     }
 
     private fun cancelCrop() {
         videoOverlay.cancelCrop()
-        endCropUi()
+        setCropUi(false)
     }
 
     private fun setupOverlayControls() {
@@ -386,11 +393,12 @@ class VideoActivity : ComponentActivity() {
         findViewById<Button>(R.id.video_add_border_button).setOnClickListener {
             videoOverlay.addOutline(palette.selectedColor)
             borderRowActive = true
-        videoBorderRow.visibility = View.VISIBLE
+            videoBorderRow.visibility = View.VISIBLE
         }
-        findViewById<Button>(R.id.video_delete_button).setOnClickListener {
-            videoOverlay.deleteSelected()
-        }
+        val deleteButton = findViewById<Button>(R.id.video_delete_button)
+        deleteButton.isEnabled = false
+        videoOverlay.onSelectionChanged = { deleteButton.isEnabled = it }
+        deleteButton.setOnClickListener { videoOverlay.deleteSelected() }
         videoStrokeBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
                 videoOverlay.setStrokeWidth(progress.coerceAtLeast(1))
@@ -403,32 +411,64 @@ class VideoActivity : ComponentActivity() {
     }
 
     private fun setupTrimControls() {
+        val config = resources.configuration
+        if (config.screenHeightDp < 520 && config.screenWidthDp >= 600) {
+            val panel = sectionTrim as LinearLayout
+            panel.orientation = LinearLayout.HORIZONTAL
+            panel.gravity = Gravity.CENTER_VERTICAL
+            trimPreview.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+            findViewById<View>(R.id.trim_controls).layoutParams =
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f)
+        }
+        onBackPressedDispatcher.addCallback(this, trimBack)
+        coarseButton = findViewById(R.id.trim_coarse)
+        fineButton = findViewById(R.id.trim_fine)
+        trimBackButton = findViewById(R.id.trim_back)
+        trimResetButton = findViewById(R.id.trim_reset)
+        trimBackButton.setOnClickListener { trimBack.handleOnBackPressed() }
+        trimResetButton.setOnClickListener {
+            changeTrimWindow(resetPreview = true) { trimOverlay.resetTrim() }
+        }
+        coarseButton.setOnClickListener {
+            when {
+                trimOverlay.mode == TrimMode.FINE -> changeTrimWindow { trimOverlay.focus(TrimMode.COARSE) }
+                trimOverlay.canSelect -> changeTrimWindow { trimOverlay.selectRange() }
+            }
+        }
+        fineButton.setOnClickListener {
+            if (trimOverlay.mode != TrimMode.FINE) changeTrimWindow { trimOverlay.focus(TrimMode.FINE) }
+        }
         trimOverlay.listener = object : TrimOverlayView.Listener {
-            override fun onTrimChanged(startFraction: Float, endFraction: Float, activeFraction: Float) {
-                val i = info ?: return
-                trimStartMs = (i.durationUs / 1000 * startFraction).toLong()
-                trimEndMs = (i.durationUs / 1000 * endFraction).toLong()
-                updateTrimTimeText()
-                updateEstimate()
-                updateTrimPreview((i.durationUs / 1000 * activeFraction).toLong())
-            }
-
-            override fun onTrimSettled(activeFraction: Float) {
-                val i = info ?: return
-                settleTrimPreview((i.durationUs / 1000 * activeFraction).toLong())
-            }
-
-            override fun onThumbnailsNeeded(times: LongArray) {
+            override fun onTrimStarted() {
+                settlePreviewJob?.cancel()
                 thumbnailJob?.cancel()
-                if (times.isEmpty()) return
+            }
+
+            override fun onTrimChanged(startUs: Long, endUs: Long, activeUs: Long) {
+                updateRange(startUs, endUs)
+                updateTrimPreview(activeUs)
+            }
+
+            override fun onTrimSettled(activeUs: Long, startHandle: Boolean) {
+                settleTrimPreview(activeUs, startHandle)
+                trimOverlay.requestThumbnails()
+            }
+
+            override fun onThumbnailsNeeded(keyframes: LongArray, refinements: LongArray) {
+                val source = previews ?: return
+                thumbnailJob?.cancel()
                 thumbnailJob = lifecycleScope.launch {
-                    delay(THUMBNAIL_DEBOUNCE_MS)
-                    for (t in times) {
-                        val bmp = withContext(Dispatchers.IO) {
-                            retrieverMutex.withLock { decodeThumbnail(t) }
-                        }
-                        if (bmp != null) {
-                            trimOverlay.setThumbnail(t, bmp)
+                    val edge = (40 * resources.displayMetrics.density).roundToInt().coerceIn(48, 160)
+                    for (t in keyframes) {
+                        val bmp = source.frameAt(t, edge) ?: continue
+                        trimOverlay.setThumbnail(t, bmp, exact = false)
+                    }
+                    if (refinements.isNotEmpty()) {
+                        // A drag or a mode switch cancels this pass before the next decode.
+                        delay(THUMBNAIL_REFINE_DELAY_MS)
+                        for (t in refinements) {
+                            val bmp = source.frameAt(t, edge, exact = true) ?: continue
+                            trimOverlay.setThumbnail(t, bmp, exact = true)
                         }
                     }
                 }
@@ -436,171 +476,110 @@ class VideoActivity : ComponentActivity() {
         }
     }
 
-    private fun snapToFrameMs(positionMs: Long): Long {
-        val times = frameTimesUs
-        if (times.isEmpty()) return positionMs
-        val targetUs = positionMs * 1000
-        var lo = 0
-        var hi = times.size - 1
-        while (lo < hi) {
-            val mid = (lo + hi) ushr 1
-            if (times[mid] < targetUs) lo = mid + 1 else hi = mid
-        }
-        val best = if (lo > 0 && times[lo] - targetUs > targetUs - times[lo - 1]) {
-            times[lo - 1]
-        } else {
-            times[lo]
-        }
-        return (best + 500) / 1000
+    private fun updateTrimControls() {
+        val fine = trimOverlay.mode == TrimMode.FINE
+        val label = getString(if (trimOverlay.canSelect) R.string.trim_select else R.string.trim_coarse)
+        if (coarseButton.text != label) coarseButton.text = label
+        coarseButton.isSelected = !fine
+        fineButton.isSelected = fine
+        trimBack.isEnabled = section == SECTION_TRIM && (fine || trimOverlay.canZoomOut)
+        trimBackButton.isEnabled = trimBack.isEnabled
+        trimResetButton.isEnabled = trimBack.isEnabled || trimOverlay.canSelect
     }
 
-    private fun updateTrimPreview(positionMs: Long) {
-        if (positionMs < 0) return
-        val pos = snapToFrameMs(positionMs)
+    private fun changeTrimWindow(resetPreview: Boolean = false, change: () -> Unit) {
+        trimPreviewJob?.cancel()
+        pendingPreviewUs = -1L
+        settlePreviewJob?.cancel()
+        thumbnailJob?.cancel()
+        change()
+        updateRange(trimOverlay.startUs, trimOverlay.endUs)
+        val atStart = lastPreviewFrameUs == trimOverlay.startUs
+        val atEnd = lastPreviewFrameUs == trimOverlay.endUs
+        if (exactPreviewShown && (atStart || (!resetPreview && atEnd))) return
+        val source = previews ?: return
+        val duration = info?.durationUs ?: return
+        settlePreviewJob = lifecycleScope.launch { showExactPreview(source, trimOverlay.startUs, duration) }
+    }
+
+    private fun updateRange(startUs: Long, endUs: Long) {
+        trimStartMs = startUs / 1000
+        trimEndMs = if (endUs == info?.durationUs) -1L else endUs / 1000
+        updateTrimControls()
+        updateTrimTimeText()
+        updateEstimate()
+    }
+
+    private fun updateTrimPreview(positionUs: Long) {
+        val source = previews ?: return
         settlePreviewJob?.cancel()
         if (trimPreviewJob?.isActive == true) {
-            pendingPreviewMs = pos
+            pendingPreviewUs = positionUs
             return
         }
         trimPreviewJob = lifecycleScope.launch {
-            var next = pos
+            var next = positionUs
             while (next >= 0) {
-                if (next != lastPreviewFrameMs) {
-                    val frame = withContext(Dispatchers.IO) {
-                        retrieverMutex.withLock { decodeFrameAt(next, true, PREVIEW_SHORT_SIDE) }
-                    }
+                if (next != lastPreviewFrameUs) {
+                    val frame = source.frameAt(next, SCRUB_EDGE, exact = trimOverlay.useExactPreviews)
                     if (frame != null) {
-                        lastPreviewFrameMs = next
+                        exactPreviewShown = false
+                        lastPreviewFrameUs = next
                         trimPreview.setBase(frame)
                     }
                 }
-                next = pendingPreviewMs
-                pendingPreviewMs = -1L
+                next = pendingPreviewUs
+                pendingPreviewUs = -1L
             }
         }
     }
 
-    private fun settleTrimPreview(positionMs: Long) {
-        if (positionMs < 0) return
-        val pos = snapToFrameMs(positionMs)
+    private fun settleTrimPreview(target: Long, startHandle: Boolean) {
+        val source = previews ?: return
+        val durationUs = info?.durationUs ?: return
         trimPreviewJob?.cancel()
+        pendingPreviewUs = -1L
         settlePreviewJob?.cancel()
         settlePreviewJob = lifecycleScope.launch {
-            val frame = withContext(Dispatchers.IO) {
-                retrieverMutex.withLock { decodeFrameAt(pos, true) }
-            }
-            if (frame != null) {
-                lastPreviewFrameMs = pos
-                trimPreview.setBase(frame)
-            }
+            val timeUs = if (trimOverlay.isWindowEdge(target)) target else source.nearestFrameUs(target)
+            trimOverlay.snapHandle(startHandle, timeUs)
+            updateRange(trimOverlay.startUs, trimOverlay.endUs)
+            val position = if (startHandle) trimOverlay.startUs else trimOverlay.endUs
+            showExactPreview(source, position, durationUs)
         }
     }
 
-    private fun decodeThumbnail(timeUs: Long): Bitmap? {
-        val retriever = trimRetriever ?: return null
-        return try {
-            val density = resources.displayMetrics.density
-            val height = (24 * density).toInt().coerceAtLeast(16)
-            val width = (height * 1.5f).toInt()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                retriever.getScaledFrameAtTime(
-                    timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, width, height
-                )
-            } else {
-                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            }
-        } catch (e: Exception) {
-            null
-        }
+    private suspend fun showExactPreview(source: VideoPreviewSource, position: Long, durationUs: Long) {
+        val frame = source.frameAt(position.coerceAtMost(durationUs - 1), PREVIEW_EDGE, exact = true) ?: return
+        exactPreviewShown = true
+        lastPreviewFrameUs = position
+        trimPreview.setBase(frame)
     }
 
-    private fun decodeFrameAt(positionMs: Long, exact: Boolean, shortSide: Int = SettingsStore.load(this).shortSide): Bitmap? {
-        val retriever = trimRetriever ?: return null
-        return try {
-            val option = if (exact && Build.VERSION.SDK_INT >= 27) {
-                MediaMetadataRetriever.OPTION_CLOSEST
-            } else {
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-            }
-            val i = info
-            val frame = if (i != null && i.width > 0 && i.height > 0 &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1
-            ) {
-                val landscape = i.width >= i.height
-                val dstW = if (landscape) shortSide * i.width / i.height else shortSide
-                val dstH = if (landscape) shortSide else shortSide * i.height / i.width
-                retriever.getScaledFrameAtTime(
-                    positionMs * 1000, option, dstW.coerceAtLeast(1), dstH.coerceAtLeast(1)
-                )
-            } else {
-                retriever.getFrameAtTime(positionMs * 1000, option)
-            } ?: return null
-            val scale = shortSide.toFloat() / minOf(frame.width, frame.height).coerceAtLeast(1)
-            Bitmap.createScaledBitmap(
-                frame,
-                (frame.width * scale).toInt().coerceAtLeast(1),
-                (frame.height * scale).toInt().coerceAtLeast(1),
-                true
-            )
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun releaseTrimRetriever() {
-        trimRetriever?.release()
-        trimRetriever = null
-    }
-
-    private fun extractFrameTimesUs(uri: Uri): LongArray {
-        val pfd = contentResolver.openFileDescriptor(uri, "r")
-            ?: return LongArray(0)
-        val extractor = MediaExtractor()
-        try {
-            extractor.setDataSource(pfd.fileDescriptor)
-            return extractFrameTimes(extractor)
-        } finally {
-            extractor.release()
-            pfd.close()
-        }
-    }
-
-    private fun extractFrameTimes(extractor: MediaExtractor): LongArray {
-        return try {
-            var videoTrack = -1
-            for (i in 0 until extractor.trackCount) {
-                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)
-                if (mime?.startsWith("video/") == true) {
-                    videoTrack = i
-                    break
-                }
-            }
-            if (videoTrack < 0) return LongArray(0)
-            extractor.selectTrack(videoTrack)
-            val times = ArrayList<Long>()
-            while (extractor.advance()) {
-                val t = extractor.sampleTime
-                if (t >= 0) {
-                    times.add(t)
-                }
-            }
-            times.toLongArray()
-        } catch (e: Exception) {
-            LongArray(0)
-        }
+    private fun stopPreviews() {
+        firstFrameJob?.cancel()
+        trimPreviewJob?.cancel()
+        settlePreviewJob?.cancel()
+        thumbnailJob?.cancel()
+        pendingPreviewUs = -1L
+        previews?.close()
+        previews = null
     }
 
     private fun updateTrimTimeText() {
         val i = info ?: return
-        val total = durationText(i.durationUs) ?: "0:00"
-        val start = durationTextPrecise(trimStartMs * 1000) ?: "0:00.0"
-        val end = if (trimEndMs >= 0) durationTextPrecise(trimEndMs * 1000) ?: total else total
-        trimTimeText.text = getString(R.string.trim_range, start, end, total)
+        val start = trimTimestamp(trimStartMs * 1000)
+        val end = trimTimestamp(if (trimEndMs >= 0) trimEndMs * 1000 else i.durationUs)
+        trimTimeText.text = getString(R.string.trim_endpoints, start, end)
     }
 
-    private fun endCropUi() {
-        videoCropButton.setText(R.string.crop)
-        videoCropApply.isEnabled = false
+    private fun setCropUi(cropping: Boolean) {
+        cropBack.isEnabled = cropping
+        videoCropButton.setText(if (cropping) R.string.crop_cancel else R.string.crop)
+        videoCropApply.isEnabled = cropping
+        cropAspectSpinner.isEnabled = cropping
+        findViewById<View>(R.id.video_tabs).isVisible = !cropping
+        findViewById<View>(R.id.video_actions).isVisible = !cropping
     }
 
     private fun applyCrop() {
@@ -615,99 +594,91 @@ class VideoActivity : ComponentActivity() {
             }
             updateEstimate()
         }
-        endCropUi()
+        setCropUi(false)
     }
 
     private fun resetCrop() {
         videoOverlay.cancelCrop()
-        endCropUi()
+        setCropUi(false)
         cropRect = null
     }
 
-    private fun decodeFirstFrame(uri: Uri): Bitmap? {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(this, uri)
-            val frame =
-                retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: return null
-            val shortSide = SettingsStore.load(this).shortSide
-            val scale =
-                shortSide.toFloat() / minOf(frame.width, frame.height).coerceAtLeast(1)
-            Bitmap.createScaledBitmap(
-                frame,
-                (frame.width * scale).toInt().coerceAtLeast(1),
-                (frame.height * scale).toInt().coerceAtLeast(1),
-                true
-            )
-        } catch (e: Exception) {
-            null
-        } finally {
-            retriever.release()
+    private fun startPreviews() {
+        val uri = pickedUri ?: return
+        if (busy || info?.hasVideo != true) return
+        if (section != SECTION_TRIM && !sectionCrop.isVisible) return
+        if (section != SECTION_TRIM && decodedFrame != null) return
+        val source = previews ?: VideoPreviewSource(applicationContext, uri).also { previews = it }
+        if (decodedFrame == null && firstFrameJob?.isActive != true) {
+            firstFrameJob = lifecycleScope.launch {
+                val frame = source.frameAt(0, PREVIEW_EDGE)
+                if (frame == null) {
+                    savedMessage.show(getString(R.string.preview_unavailable))
+                } else {
+                    decodedFrame = frame
+                    videoOverlay.setBase(frame)
+                    if (lastPreviewFrameUs < 0) {
+                        trimPreview.setBase(frame)
+                        exactPreviewShown = true
+                        lastPreviewFrameUs = 0
+                    }
+                    setFrameToolsEnabled(true)
+                }
+            }
         }
+        if (section == SECTION_TRIM) trimOverlay.requestThumbnails()
+    }
+
+    private fun setFrameToolsEnabled(enabled: Boolean) {
+        videoCropButton.isEnabled = enabled
+        findViewById<Button>(R.id.video_add_rect_button).isEnabled = enabled
+        findViewById<Button>(R.id.video_add_border_button).isEnabled = enabled
     }
 
     private fun onPicked(uri: Uri) {
+        loadJob?.cancel()
+        stopPreviews()
         applyButton.isEnabled = false
         savedMessage.clear()
+        fileInfoText.setText(R.string.loading)
+        updateAudioUi()
+        selectSection(SECTION_VIDEO)
+        videoTabCrop.isEnabled = false
+        videoTabOverlay.isEnabled = false
+        videoTabTrim.isEnabled = false
+        videoTabAudio.isEnabled = false
         estimateText.text = ""
-        trimPreviewJob?.cancel()
-        trimPreviewJob = null
-        settlePreviewJob?.cancel()
-        settlePreviewJob = null
-        thumbnailJob?.cancel()
-        thumbnailJob = null
-        pendingPreviewMs = -1L
-        frameTimesUs = LongArray(0)
-        lastPreviewFrameMs = -1L
-        releaseTrimRetriever()
+        setFrameToolsEnabled(false)
+        resetCrop()
+        decodedFrame = null
+        videoOverlay.clearMedia()
+        borderRowActive = false
+        trimPreview.clearMedia()
+        lastPreviewFrameUs = -1L
+        exactPreviewShown = false
         trimStartMs = 0L
         trimEndMs = -1L
-        trimOverlay.setFrameTimesUs(LongArray(0))
-        uriBaseName(uri.displayName(this))?.let {
-            fileNameInput.setText(it)
-        }
-        lifecycleScope.launch(Dispatchers.IO) {
-            val probed = VideoInfo.probe(this@VideoActivity, uri)
-            val frame = decodeFirstFrame(uri)
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(this@VideoActivity, uri)
-                withContext(Dispatchers.Main) {
-                    trimRetriever = retriever
-                    trimOverlay.setDuration(probed.durationUs)
-                    if (frame != null) {
-                        trimPreview.setBase(frame)
-                    }
-                    updateTrimTimeText()
-                }
-            } catch (e: Exception) {
-                retriever.release()
+        trimOverlay.setDuration(0)
+        fileNameInput.text.clear()
+        loadJob = lifecycleScope.launch {
+            val (name, probed) = withContext(Dispatchers.IO) {
+                uriBaseName(uri.displayName(this@VideoActivity)) to VideoInfo.probe(this@VideoActivity, uri)
             }
-            val frameTimes = try {
-                extractFrameTimesUs(uri)
-            } catch (e: Exception) {
-                LongArray(0)
-            }
-            withContext(Dispatchers.Main) {
-                if (pickedUri == uri) {
-                    frameTimesUs = frameTimes
-                    trimOverlay.setFrameTimesUs(frameTimes)
-                }
-            }
-            withContext(Dispatchers.Main) {
-                info = probed
-                resetCrop()
-                decodedFrame = frame
-                if (frame != null) {
-                    videoOverlay.setBase(frame)
-                }
-                updateFileInfo()
-                updateAudioUi()
-                updateExtLabel()
-                updateEstimate()
-                updateApplyEnabled()
-            }
+            if (fileNameInput.text.isEmpty()) fileNameInput.setText(name)
+            info = probed
+            videoTabCrop.isEnabled = probed.hasVideo
+            videoTabOverlay.isEnabled = probed.hasVideo
+            videoTabTrim.isEnabled = probed.hasVideo && probed.durationUs > 0
+            videoTabAudio.isEnabled = true
+            if (!probed.hasVideo) statusText.setText(R.string.load_failed)
+            trimOverlay.setDuration(probed.durationUs, probed.frameRate)
+            updateTrimControls()
+            updateTrimTimeText()
+            updateFileInfo()
+            updateAudioUi()
+            updateExtLabel()
+            updateEstimate()
+            updateApplyEnabled()
         }
     }
 
@@ -885,7 +856,11 @@ class VideoActivity : ComponentActivity() {
     private fun sourceAac(): Boolean = info?.audioMime == MimeTypes.AUDIO_AAC
 
     private fun selectSection(target: Int) {
+        if (target != section && (section == SECTION_TRIM || target == SECTION_VIDEO || target == SECTION_AUDIO)) {
+            stopPreviews()
+        }
         section = target
+        updateTrimControls()
         sectionVideo.visibility = if (target == SECTION_VIDEO) View.VISIBLE else View.GONE
         sectionCrop.visibility =
             if (target == SECTION_CROP || target == SECTION_OVERLAY) View.VISIBLE else View.GONE
@@ -896,11 +871,17 @@ class VideoActivity : ComponentActivity() {
             if (target == SECTION_OVERLAY && borderRowActive) View.VISIBLE else View.GONE
         sectionAudio.visibility = if (target == SECTION_AUDIO) View.VISIBLE else View.GONE
         sectionTrim.visibility = if (target == SECTION_TRIM) View.VISIBLE else View.GONE
-        videoTabCrop.alpha = if (target == SECTION_CROP) 1f else 0.4f
-        videoTabVideo.alpha = if (target == SECTION_VIDEO) 1f else 0.4f
-        videoTabAudio.alpha = if (target == SECTION_AUDIO) 1f else 0.4f
-        videoTabTrim.alpha = if (target == SECTION_TRIM) 1f else 0.4f
-        videoTabOverlay.alpha = if (target == SECTION_OVERLAY) 1f else 0.4f
+        videoTabCrop.isSelected = target == SECTION_CROP
+        videoTabVideo.isSelected = target == SECTION_VIDEO
+        videoTabAudio.isSelected = target == SECTION_AUDIO
+        videoTabTrim.isSelected = target == SECTION_TRIM
+        videoTabOverlay.isSelected = target == SECTION_OVERLAY
+        val compactPreview = resources.configuration.screenHeightDp < 520 &&
+            (sectionCrop.isVisible || sectionTrim.isVisible)
+        findViewById<View>(R.id.video_name_row).isVisible = !compactPreview
+        fileInfoText.isVisible = !compactPreview
+        estimateText.isVisible = !compactPreview
+        startPreviews()
     }
 
     private fun onVideoSettingsChanged() {
@@ -995,7 +976,7 @@ class VideoActivity : ComponentActivity() {
     }
 
     private fun updateApplyEnabled() {
-        applyButton.isEnabled = !busy && pickedUri != null && info != null
+        applyButton.isEnabled = !busy && pickedUri != null && info?.hasVideo == true
     }
 
     private fun applyToPickedFile() = lifecycleScope.launch {
@@ -1110,7 +1091,13 @@ class VideoActivity : ComponentActivity() {
     private fun setBusy(value: Boolean) {
         busy = value
         pickButton.isEnabled = !value
-        if (value) busySpinner.show() else busySpinner.hide()
+        if (value) {
+            stopPreviews()
+            busySpinner.show()
+        } else {
+            busySpinner.hide()
+            startPreviews()
+        }
         updateApplyEnabled()
         updateAudioUi()
     }
@@ -1126,7 +1113,8 @@ class VideoActivity : ComponentActivity() {
         private const val SECTION_AUDIO = 2
         private const val SECTION_TRIM = 3
         private const val SECTION_OVERLAY = 4
-        private const val THUMBNAIL_DEBOUNCE_MS = 100L
-        private const val PREVIEW_SHORT_SIDE = 480
+        private const val THUMBNAIL_REFINE_DELAY_MS = 350L
+        private const val SCRUB_EDGE = 480
+        private const val PREVIEW_EDGE = 960
     }
 }

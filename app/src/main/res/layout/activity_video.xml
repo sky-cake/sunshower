@@ -4,8 +4,11 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
+    <include layout="@layout/screen_header" />
+
     <TextView
         android:id="@+id/video_file_info"
+        android:textColor="@color/text_dim"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingStart="16dp"
@@ -13,6 +16,7 @@
         android:textSize="14sp" />
 
     <LinearLayout
+        android:id="@+id/video_name_row"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
@@ -26,7 +30,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:hint="@string/default_file_name"
+            android:hint="@string/file_name_label"
             android:importantForAutofill="no"
             android:inputType="text"
             android:maxLength="64" />
@@ -65,6 +69,7 @@
                 android:paddingEnd="16dp">
 
                 <TextView
+                    style="@style/SectionLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
@@ -73,12 +78,14 @@
 
                 <Spinner
                     android:id="@+id/video_resolution_spinner"
+                    android:minHeight="48dp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:popupBackground="@drawable/spinner_popup" />
 
                 <TextView
+                    style="@style/SectionLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
@@ -87,12 +94,14 @@
 
                 <Spinner
                     android:id="@+id/video_fps_spinner"
+                    android:minHeight="48dp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:popupBackground="@drawable/spinner_popup" />
 
                 <TextView
+                    style="@style/SectionLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
@@ -101,6 +110,7 @@
 
                 <TextView
                     android:id="@+id/video_quality_value"
+                    android:textColor="@color/accent"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
@@ -108,6 +118,7 @@
 
                 <SeekBar
                     android:id="@+id/video_quality_bar"
+                    android:minHeight="48dp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
@@ -120,6 +131,7 @@
                     android:orientation="vertical">
 
                     <TextView
+                        style="@style/SectionLabel"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
@@ -135,13 +147,17 @@
 
                         <RadioButton
                             android:id="@+id/radio_video_fmt_default"
-                            android:layout_width="wrap_content"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:minHeight="48dp"
                             android:layout_height="wrap_content"
                             android:checked="true" />
 
                         <RadioButton
                             android:id="@+id/radio_video_fmt_alt"
-                            android:layout_width="wrap_content"
+                            android:layout_width="0dp"
+                            android:layout_weight="1"
+                            android:minHeight="48dp"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="16dp" />
                     </RadioGroup>
@@ -227,6 +243,7 @@
 
                 <Button
                     android:id="@+id/video_crop_apply"
+                    style="@style/ActionButton.Primary"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
@@ -266,25 +283,31 @@
             </LinearLayout>
         </LinearLayout>
 
-        <LinearLayout
+        <ScrollView
             android:id="@+id/section_audio"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingStart="16dp"
             android:paddingTop="8dp"
-            android:paddingEnd="16dp"
-            android:visibility="gone">
+            android:paddingEnd="16dp">
 
             <CheckBox
                 android:id="@+id/audio_remove_switch"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
+                android:minHeight="48dp"
                 android:layout_height="wrap_content"
                 android:text="@string/video_mode_remove_audio" />
 
             <CheckBox
                 android:id="@+id/audio_quality_switch"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
+                android:minHeight="48dp"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:text="@string/audio_quality_switch" />
@@ -298,6 +321,7 @@
 
                 <TextView
                     android:id="@+id/audio_quality_value"
+                    android:textColor="@color/accent"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
@@ -305,6 +329,7 @@
 
                 <SeekBar
                     android:id="@+id/audio_quality_bar"
+                    android:minHeight="48dp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
@@ -327,6 +352,7 @@
                 android:textSize="14sp"
                 android:visibility="gone" />
         </LinearLayout>
+        </ScrollView>
 
         <LinearLayout
             android:id="@+id/section_trim"
@@ -345,23 +371,72 @@
                 android:layout_marginTop="8dp"
                 android:layout_weight="1" />
 
-            <TextView
-                android:id="@+id/trim_time_text"
+            <LinearLayout
+                android:id="@+id/trim_controls"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:textSize="14sp" />
+                android:orientation="vertical">
 
-            <org.ayasequart.sunshower.video.TrimOverlayView
-                android:id="@+id/trim_overlay"
-                android:layout_width="match_parent"
-                android:layout_height="72dp"
-                android:layout_marginBottom="8dp" />
+                <TextView
+                    android:id="@+id/trim_time_text"
+                    android:gravity="center"
+                    android:textColor="@color/accent"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:textSize="14sp" />
+
+                <org.ayasequart.sunshower.video.TrimOverlayView
+                    android:id="@+id/trim_overlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="64dp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/trim_back"
+                        style="@style/ActionButton.Tab"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:enabled="false"
+                        android:text="@string/back" />
+
+                    <Button
+                        android:id="@+id/trim_coarse"
+                        style="@style/ActionButton.Tab"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:text="@string/trim_coarse" />
+
+                    <Button
+                        android:id="@+id/trim_fine"
+                        style="@style/ActionButton.Tab"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:text="@string/trim_fine" />
+
+                    <Button
+                        android:id="@+id/trim_reset"
+                        style="@style/ActionButton.Tab"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:enabled="false"
+                        android:text="@string/trim_reset" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
     </FrameLayout>
 
     <TextView
         android:id="@+id/video_status"
+        style="@style/Status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingStart="16dp"
@@ -370,6 +445,8 @@
 
     <TextView
         android:id="@+id/video_estimate"
+        android:textColor="@color/text_dim"
+        android:gravity="center"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingStart="16dp"
@@ -377,12 +454,14 @@
         android:textSize="14sp" />
 
     <HorizontalScrollView
+        android:id="@+id/video_tabs"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:fillViewport="true"
         android:paddingStart="8dp"
         android:paddingTop="8dp"
         android:paddingEnd="8dp"
-        android:scrollbars="none">
+        android:scrollbars="horizontal">
 
         <LinearLayout
             android:layout_width="wrap_content"
@@ -391,12 +470,14 @@
 
             <Button
                 android:id="@+id/video_tab_crop"
+                style="@style/ActionButton.Tab"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/crop" />
 
             <Button
                 android:id="@+id/video_tab_video"
+                style="@style/ActionButton.Tab"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
@@ -404,6 +485,7 @@
 
             <Button
                 android:id="@+id/video_tab_overlay"
+                style="@style/ActionButton.Tab"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
@@ -411,6 +493,7 @@
 
             <Button
                 android:id="@+id/video_tab_trim"
+                style="@style/ActionButton.Tab"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
@@ -418,6 +501,7 @@
 
             <Button
                 android:id="@+id/video_tab_audio"
+                style="@style/ActionButton.Tab"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
@@ -426,6 +510,7 @@
     </HorizontalScrollView>
 
     <LinearLayout
+        android:id="@+id/video_actions"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
@@ -440,9 +525,11 @@
 
         <Button
             android:id="@+id/video_apply_button"
+            style="@style/ActionButton.Primary"
+            android:enabled="false"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="4dp"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:text="@string/save" />
     </LinearLayout>

@@ -33,24 +33,22 @@ class OverlayView @JvmOverloads constructor(
 
     private var base: Bitmap? = null
     private val displayRect = RectF()
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-    }
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val dimPaint = Paint()
-    private val pathPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
     private val cropStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = Color.WHITE
     }
     private val overlays = ArrayList<RectOverlay>()
     private val strokes = ArrayList<StrokeOverlay>()
+    private val drawing = Drawing(overlays, strokes)
+    var onSelectionChanged: ((Boolean) -> Unit)? = null
     private var selected: RectOverlay? = null
+        set(value) {
+            field = value
+            onSelectionChanged?.invoke(value != null)
+        }
+    var onUndoAvailable: ((Boolean) -> Unit)? = null
     private var dragging = false
     private var resizing = false
     private val touchPoint = PointF()
@@ -168,6 +166,16 @@ class OverlayView @JvmOverloads constructor(
         invalidate()
     }
 
+    fun clearMedia() {
+        base = null
+        displayRect.setEmpty()
+        overlays.clear()
+        strokes.clear()
+        selected = null
+        currentStroke = null
+        invalidate()
+    }
+
     fun addOverlay(color: Int) {
         val overlay = RectOverlay(RectF(0.35f, 0.35f, 0.65f, 0.65f), color, true, 0f)
         overlays.add(overlay)
@@ -187,6 +195,7 @@ class OverlayView @JvmOverloads constructor(
         drawMode = enabled
         selected = null
         currentStroke = null
+        if (enabled) onUndoAvailable?.invoke(strokes.isNotEmpty())
         invalidate()
     }
 
@@ -199,6 +208,7 @@ class OverlayView @JvmOverloads constructor(
     fun undoLastStroke(): Boolean {
         if (strokes.isEmpty()) return false
         strokes.removeAt(strokes.size - 1)
+        onUndoAvailable?.invoke(strokes.isNotEmpty())
         invalidate()
         return true
     }
@@ -228,55 +238,56 @@ class OverlayView @JvmOverloads constructor(
 
     fun hasOverlays(): Boolean = overlays.isNotEmpty() || strokes.isNotEmpty()
 
+    // Export owns its geometry and paints so it never reads the live view on a worker thread.
+    fun snapshotOverlays() = Drawing(
+        overlays.map { RectOverlay(RectF(it.rect), it.color, it.filled, it.strokeFraction) },
+        strokes.map { stroke ->
+            val points = stroke.points.mapTo(ArrayList()) { PointF(it.x, it.y) }
+            StrokeOverlay(points, stroke.color, stroke.strokeFraction)
+        }
+    )
+
     fun drawOverlays(canvas: Canvas, width: Int, height: Int) {
-        val shortSide = minOf(width, height).toFloat()
-        for (o in overlays) {
-            if (o.filled) {
-                fillPaint.color = o.color
-                canvas.drawRect(
-                    o.rect.left * width,
-                    o.rect.top * height,
-                    o.rect.right * width,
-                    o.rect.bottom * height,
-                    fillPaint
-                )
-            } else {
-                strokePaint.color = o.color
-                strokePaint.strokeWidth = o.strokeFraction * shortSide
-                canvas.drawRect(
-                    o.rect.left * width,
-                    o.rect.top * height,
-                    o.rect.right * width,
-                    o.rect.bottom * height,
-                    strokePaint
-                )
-            }
-        }
-        for (s in strokes) {
-            drawStrokePath(canvas, s, 0f, 0f, width.toFloat(), height.toFloat(), shortSide)
-        }
+        drawing.draw(canvas, width.toFloat(), height.toFloat())
     }
 
-    private fun drawStrokePath(
-        canvas: Canvas,
-        s: StrokeOverlay,
-        offsetX: Float,
-        offsetY: Float,
-        width: Float,
-        height: Float,
-        shortSide: Float
+    class Drawing internal constructor(
+        private val overlays: List<RectOverlay>,
+        private val strokes: List<StrokeOverlay>
     ) {
-        if (s.points.isEmpty()) return
-        val path = Path()
-        val first = s.points.first()
-        path.moveTo(offsetX + first.x * width, offsetY + first.y * height)
-        for (i in 1 until s.points.size) {
-            val p = s.points[i]
-            path.lineTo(offsetX + p.x * width, offsetY + p.y * height)
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val pathPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
-        pathPaint.color = s.color
-        pathPaint.strokeWidth = s.strokeFraction * shortSide
-        canvas.drawPath(path, pathPaint)
+
+        fun draw(canvas: Canvas, width: Float, height: Float, currentStroke: StrokeOverlay? = null) {
+            val shortSide = minOf(width, height)
+            for (o in overlays) {
+                paint.style = if (o.filled) Paint.Style.FILL else Paint.Style.STROKE
+                paint.color = o.color
+                paint.strokeWidth = o.strokeFraction * shortSide
+                canvas.drawRect(
+                    o.rect.left * width, o.rect.top * height,
+                    o.rect.right * width, o.rect.bottom * height, paint
+                )
+            }
+            fun drawStroke(stroke: StrokeOverlay) {
+                val first = stroke.points.firstOrNull() ?: return
+                val path = Path()
+                path.moveTo(first.x * width, first.y * height)
+                for (i in 1 until stroke.points.size) {
+                    val p = stroke.points[i]
+                    path.lineTo(p.x * width, p.y * height)
+                }
+                pathPaint.color = stroke.color
+                pathPaint.strokeWidth = stroke.strokeFraction * shortSide
+                canvas.drawPath(path, pathPaint)
+            }
+            for (stroke in strokes) drawStroke(stroke)
+            if (currentStroke != null) drawStroke(currentStroke)
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -306,30 +317,10 @@ class OverlayView @JvmOverloads constructor(
             drawCropOverlay(canvas)
             return
         }
-        val shortSide = minOf(displayRect.width(), displayRect.height())
-        for (o in overlays) {
-            val screen = toDisplay(o.rect)
-            if (o.filled) {
-                fillPaint.color = o.color
-                canvas.drawRect(screen, fillPaint)
-            } else {
-                strokePaint.color = o.color
-                strokePaint.strokeWidth = o.strokeFraction * shortSide
-                canvas.drawRect(screen, strokePaint)
-            }
-        }
-        for (s in strokes) {
-            drawStrokePath(
-                canvas, s, displayRect.left, displayRect.top,
-                displayRect.width(), displayRect.height(), shortSide
-            )
-        }
-        currentStroke?.let {
-            drawStrokePath(
-                canvas, it, displayRect.left, displayRect.top,
-                displayRect.width(), displayRect.height(), shortSide
-            )
-        }
+        val save = canvas.save()
+        canvas.translate(displayRect.left, displayRect.top)
+        drawing.draw(canvas, displayRect.width(), displayRect.height(), currentStroke)
+        canvas.restoreToCount(save)
         selected?.let {
             drawHandle(canvas, bottomRightOf(it))
         }
@@ -452,6 +443,7 @@ class OverlayView @JvmOverloads constructor(
                         s.points.add(PointF(p.x + 0.001f, p.y + 0.001f))
                     }
                     strokes.add(s)
+                    onUndoAvailable?.invoke(true)
                 }
                 (parent as? ViewGroup)?.requestDisallowInterceptTouchEvent(false)
                 invalidate()

@@ -1,7 +1,6 @@
 package org.ayasequart.sunshower.settings
 
 import android.os.Bundle
-import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -13,7 +12,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import org.ayasequart.sunshower.R
-import org.ayasequart.sunshower.ui.applySystemBarInsets
+import org.ayasequart.sunshower.ui.setupScreenHeader
 import org.ayasequart.sunshower.util.sanitizedFileName
 
 class SettingsActivity : ComponentActivity() {
@@ -21,10 +20,7 @@ class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
-        findViewById<View>(android.R.id.content).applySystemBarInsets(
-            extraTopPx = (24 * resources.displayMetrics.density).toInt(),
-            extraBottomPx = (16 * resources.displayMetrics.density).toInt()
-        )
+        setupScreenHeader()
         val settings = SettingsStore.load(this)
         val fpsBar = findViewById<SeekBar>(R.id.fps_bar)
         val fpsValue = findViewById<TextView>(R.id.fps_value)

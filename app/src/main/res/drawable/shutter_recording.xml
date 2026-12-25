@@ -1,8 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="oval">
-    <solid android:color="#616161" />
-    <stroke
-        android:width="5dp"
-        android:color="#424242" />
-</shape>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="@color/surface_card" />
+            <stroke android:width="4dp" android:color="@color/white" />
+        </shape>
+    </item>
+    <item android:width="34dp" android:height="34dp" android:gravity="center">
+        <shape>
+            <solid android:color="#FF626C" />
+            <corners android:radius="7dp" />
+        </shape>
+    </item>
+</layer-list>

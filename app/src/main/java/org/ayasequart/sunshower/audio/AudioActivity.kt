@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 import org.ayasequart.sunshower.R
 import org.ayasequart.sunshower.ui.BusySpinner
 import org.ayasequart.sunshower.ui.StatusMessage
-import org.ayasequart.sunshower.ui.applySystemBarInsets
+import org.ayasequart.sunshower.ui.setupScreenHeader
 import org.ayasequart.sunshower.util.durationText
 import org.ayasequart.sunshower.util.durationTextPrecise
 import org.ayasequart.sunshower.util.displayName
@@ -56,16 +56,15 @@ class AudioActivity : ComponentActivity() {
             pickedUri = uri
             info = null
             onPicked(uri)
+        } else if (pickedUri == null) {
+            finish()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_audio)
-        findViewById<View>(android.R.id.content).applySystemBarInsets(
-            extraTopPx = (24 * resources.displayMetrics.density).toInt(),
-            extraBottomPx = (16 * resources.displayMetrics.density).toInt()
-        )
+        setupScreenHeader()
 
         statusText = findViewById(R.id.audio_status)
         fileInfoText = findViewById(R.id.audio_file_info)
@@ -79,14 +78,10 @@ class AudioActivity : ComponentActivity() {
         extLabel.text = ".m4a"
 
         trimOverlay.listener = object : TrimOverlayView.Listener {
-            override fun onTrimChanged(
-                startFraction: Float,
-                endFraction: Float,
-                activeFraction: Float
-            ) {
-                val i = info ?: return
-                trimStartMs = (i.durationUs / 1000 * startFraction).toLong()
-                trimEndMs = (i.durationUs / 1000 * endFraction).toLong()
+            override fun onTrimChanged(startUs: Long, endUs: Long, activeUs: Long) {
+                if (info == null) return
+                trimStartMs = startUs / 1000
+                trimEndMs = endUs / 1000
                 updateTrimTimeText()
             }
         }
@@ -106,8 +101,9 @@ class AudioActivity : ComponentActivity() {
     }
 
     private fun onPicked(uri: Uri) {
-        applyButton.isEnabled = false
+        updateApplyEnabled()
         savedMessage.clear()
+        fileInfoText.setText(R.string.loading)
         trimStartMs = 0L
         trimEndMs = -1L
         uriBaseName(uri.displayName(this))?.let {
@@ -116,6 +112,7 @@ class AudioActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             val probed = VideoInfo.probe(this@AudioActivity, uri)
             withContext(Dispatchers.Main) {
+                if (pickedUri != uri) return@withContext
                 info = probed
                 trimOverlay.setDuration(probed.durationUs)
                 updateFileInfo()
@@ -152,7 +149,8 @@ class AudioActivity : ComponentActivity() {
         applyButton.isEnabled = !busy && pickedUri != null && info?.hasAudio == true
         noAudioText.visibility =
             if (info != null && info?.hasAudio == false) View.VISIBLE else View.GONE
-        trimOverlay.visibility = if (info?.hasAudio == true) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.audio_trim_controls).visibility =
+            if (info?.hasAudio == true) View.VISIBLE else View.GONE
     }
 
     private fun applyToPickedFile() = lifecycleScope.launch {

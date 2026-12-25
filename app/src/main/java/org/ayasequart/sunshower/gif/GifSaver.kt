@@ -10,12 +10,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
-import com.squareup.gifencoder.GifEncoder
-import com.squareup.gifencoder.Image
-import com.squareup.gifencoder.ImageOptions
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.TimeUnit
+import java.io.IOException
+import java.io.OutputStream
 import kotlin.math.roundToInt
 
 object GifSaver {
@@ -23,23 +20,50 @@ object GifSaver {
     private val RED_LEVELS = uniformLevels(8)
     private val GREEN_LEVELS = uniformLevels(8)
     private val BLUE_LEVELS = uniformLevels(4)
+    private val palette = IntArray(256) { index ->
+        (RED_LEVELS[index ushr 5] shl 16) or
+            (GREEN_LEVELS[(index ushr 2) and 7] shl 8) or BLUE_LEVELS[index and 3]
+    }
 
-    fun saveBytes(context: Context, bytes: ByteArray, displayName: String, mime: String): Uri? {
+    fun saveBytes(context: Context, bytes: ByteArray, displayName: String, mime: String): Uri? =
+        save(context, displayName, mime) { it.write(bytes) }
+
+    private fun save(
+        context: Context,
+        displayName: String,
+        mime: String,
+        write: (OutputStream) -> Unit
+    ): Uri? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
             val values = ContentValues()
-            values.put(MediaStore.Images.Media.DISPLAY_NAME, availableName(context.contentResolver, displayName))
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, availableName(resolver, displayName))
             values.put(MediaStore.Images.Media.MIME_TYPE, mime)
             values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Sunshower")
-            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            values.put(MediaStore.Images.Media.IS_PENDING, 1)
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 ?: return null
-            val stream = context.contentResolver.openOutputStream(uri) ?: return null
-            stream.use { it.write(bytes) }
-            return uri
+            try {
+                val stream = resolver.openOutputStream(uri) ?: throw IOException("Cannot open output")
+                stream.buffered().use(write)
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                if (resolver.update(uri, values, null, null) == 0) throw IOException("Cannot publish file")
+                return uri
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
         }
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: return null
         val file = uniqueFile(dir, displayName)
-        file.writeBytes(bytes)
-        return FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+        try {
+            file.outputStream().buffered().use(write)
+            return FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
     }
 
     private fun availableName(resolver: ContentResolver, name: String): String {
@@ -90,51 +114,55 @@ object GifSaver {
         return f
     }
 
-    fun encodeFrames(
+    fun saveCapture(
         context: Context,
+        displayName: String,
         framesDir: File,
         frameCount: Int,
         fps: Int,
         loopMode: Int,
         loopCount: Int,
-        dithering: Boolean
-    ): ByteArray {
-        return encodeFrames(
+        dithering: Boolean,
+        onProgress: (Int) -> Unit
+    ): Uri? {
+        return saveFrames(
             context,
+            displayName,
             framesDir,
-            frameCount,
             schedule(fps, frameCount),
             loopValue(loopMode, loopCount),
-            dithering
+            dithering,
+            onProgress
         )
     }
 
-    fun encodeFrames(
+    fun saveFrames(
         context: Context,
+        displayName: String,
         framesDir: File,
-        frameCount: Int,
         delaysCentis: IntArray,
         loopCount: Int,
-        dithering: Boolean
-    ): ByteArray {
-        val first = BitmapFactory.decodeFile(framePath(framesDir, 0))
-            ?: throw IllegalArgumentException("missing frame 0")
+        dithering: Boolean,
+        onProgress: (Int) -> Unit = {}
+    ): Uri? = save(context, displayName, "image/gif") { out ->
+        require(delaysCentis.isNotEmpty())
+        val options = BitmapFactory.Options().apply { inMutable = true }
+        val first = BitmapFactory.decodeFile(framePath(framesDir, 0), options)
+            ?: throw IOException("Cannot read frame 0")
         val buffer = IntArray(first.width * first.height)
-        readAndQuantize(first, buffer, dithering)
-        val out = ByteArrayOutputStream()
-        val encoder = GifEncoder(out, first.width, first.height, loopCount)
-        val options = ImageOptions()
-        for (i in 0 until frameCount) {
-            if (i > 0) {
-                val frame = BitmapFactory.decodeFile(framePath(framesDir, i))
-                    ?: throw IllegalArgumentException("missing frame $i")
-                readAndQuantize(frame, buffer, dithering)
+        val encoder = IndexedGifEncoder(out, first.width, first.height, palette, loopCount)
+        options.inBitmap = first
+        for (i in delaysCentis.indices) {
+            val frame = if (i == 0) first else {
+                BitmapFactory.decodeFile(framePath(framesDir, i), options)
+                    ?: throw IOException("Cannot read frame $i")
             }
-            options.setDelay(delaysCentis[i].coerceAtLeast(1) * 10L, TimeUnit.MILLISECONDS)
-            encoder.addImage(Image.fromRgb(buffer, first.width), options)
+            require(frame.width == first.width && frame.height == first.height)
+            readAndQuantize(frame, buffer, dithering)
+            encoder.addFrame(buffer, delaysCentis[i])
+            onProgress(i + 1)
         }
-        encoder.finishEncoding()
-        return out.toByteArray()
+        encoder.finish()
     }
 
     private fun readAndQuantize(frame: Bitmap, buffer: IntArray, dithering: Boolean) {
@@ -148,8 +176,7 @@ object GifSaver {
                 val lr = ((r * 7 + 127) / 255).coerceIn(0, 7)
                 val lg = ((g * 7 + 127) / 255).coerceIn(0, 7)
                 val lb = ((b * 3 + 127) / 255).coerceIn(0, 3)
-                buffer[i] =
-                    (RED_LEVELS[lr] shl 16) or (GREEN_LEVELS[lg] shl 8) or BLUE_LEVELS[lb]
+                buffer[i] = (lr shl 5) or (lg shl 2) or lb
             }
             return
         }
@@ -171,8 +198,7 @@ object GifSaver {
                 val lr = ((vr * 7 + 127) / 255).coerceIn(0, 7)
                 val lg = ((vg * 7 + 127) / 255).coerceIn(0, 7)
                 val lb = ((vb * 3 + 127) / 255).coerceIn(0, 3)
-                buffer[rowStart + x] =
-                    (RED_LEVELS[lr] shl 16) or (GREEN_LEVELS[lg] shl 8) or BLUE_LEVELS[lb]
+                buffer[rowStart + x] = (lr shl 5) or (lg shl 2) or lb
                 val dr = vr - RED_LEVELS[lr]
                 val dg = vg - GREEN_LEVELS[lg]
                 val db = vb - BLUE_LEVELS[lb]
@@ -210,7 +236,7 @@ object GifSaver {
         File(framesDir, "frame_%04d.jpg".format(index)).absolutePath
 
     private fun loopValue(loopMode: Int, loopCount: Int): Int = when (loopMode) {
-        0 -> 1
+        0 -> -1
         2 -> loopCount.coerceIn(1, 100)
         else -> 0
     }

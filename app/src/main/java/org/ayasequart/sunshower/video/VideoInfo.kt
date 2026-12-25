@@ -1,11 +1,9 @@
 package org.ayasequart.sunshower.video
 
 import android.content.Context
-import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import java.nio.ByteBuffer
 
 data class VideoInfo(
     val durationUs: Long,
@@ -15,8 +13,6 @@ data class VideoInfo(
     val videoMime: String?,
     val audioMime: String?,
     val totalBytes: Long,
-    val videoTrackBytes: Long,
-    val audioTrackBytes: Long,
     val sampleRate: Int,
     val channels: Int,
 ) {
@@ -62,7 +58,7 @@ data class VideoInfo(
             }
         }
 
-        private fun empty(): VideoInfo = VideoInfo(0L, 0, 0, 0, null, null, 0L, 0L, 0L, 0, 0)
+        private fun empty(): VideoInfo = VideoInfo(0L, 0, 0, 0, null, null, 0L, 0, 0)
 
         private fun probeTracks(extractor: MediaExtractor, totalBytes: Long): VideoInfo {
             var durationUs = 0L
@@ -73,8 +69,6 @@ data class VideoInfo(
             var audioMime: String? = null
             var sampleRate = 0
             var channels = 0
-            var videoBytes = 0L
-            var audioBytes = 0L
             var videoIdx = -1
             var audioIdx = -1
             for (i in 0 until extractor.trackCount) {
@@ -125,30 +119,6 @@ data class VideoInfo(
                     durationUs = f.getLong(MediaFormat.KEY_DURATION)
                 }
             }
-            if (videoIdx >= 0) extractor.selectTrack(videoIdx)
-            if (audioIdx >= 0) extractor.selectTrack(audioIdx)
-            if (videoIdx >= 0 || audioIdx >= 0) {
-                var capacity = (1 shl 20)
-                for (i in listOfNotNull(
-                    if (videoIdx >= 0) extractor.getTrackFormat(videoIdx) else null,
-                    if (audioIdx >= 0) extractor.getTrackFormat(audioIdx) else null
-                )) {
-                    if (i.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                        capacity = maxOf(capacity, i.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
-                    }
-                }
-                val buffer = ByteBuffer.allocate(capacity)
-                val info = MediaCodec.BufferInfo()
-                while (true) {
-                    val size = extractor.readSampleData(buffer, 0)
-                    if (size < 0) break
-                    when (extractor.sampleTrackIndex) {
-                        videoIdx -> videoBytes += size
-                        audioIdx -> audioBytes += size
-                    }
-                    extractor.advance()
-                }
-            }
             return VideoInfo(
                 durationUs,
                 width,
@@ -157,8 +127,6 @@ data class VideoInfo(
                 videoMime,
                 audioMime,
                 totalBytes,
-                videoBytes,
-                audioBytes,
                 sampleRate,
                 channels
             )

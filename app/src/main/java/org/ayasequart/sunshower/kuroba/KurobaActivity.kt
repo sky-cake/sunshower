@@ -15,16 +15,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import org.ayasequart.sunshower.R
+import org.ayasequart.sunshower.edit.ResizeControl
 import org.ayasequart.sunshower.gif.GifSaver
 import org.ayasequart.sunshower.ui.BusySpinner
 import org.ayasequart.sunshower.ui.StatusMessage
-import org.ayasequart.sunshower.ui.applySystemBarInsets
+import org.ayasequart.sunshower.ui.setupScreenHeader
 import org.ayasequart.sunshower.util.displayName
 import org.ayasequart.sunshower.util.fileSize
 import org.ayasequart.sunshower.util.formatBytes
 import org.ayasequart.sunshower.util.sanitizedFileName
 import org.ayasequart.sunshower.util.uriBaseName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -45,53 +47,64 @@ class KurobaActivity : ComponentActivity() {
     private lateinit var qualityRow: View
     private lateinit var qualityValue: TextView
     private lateinit var qualityBar: SeekBar
-    private lateinit var reduceRow: View
-    private lateinit var reduceValue: TextView
-    private lateinit var reduceBar: SeekBar
+    private lateinit var resize: ResizeControl
     private var pickedUri: Uri? = null
     private var pickedWidth = 0
     private var pickedHeight = 0
+    private var pickedRotation = 0f
     private var currentFormat: Bitmap.CompressFormat? = null
     private lateinit var savedMessage: StatusMessage
     private val busySpinner = BusySpinner(this)
 
     private val pickMedia = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            pickedUri = uri
-            applyButton.isEnabled = true
+        if (uri != null) lifecycleScope.launch {
             savedMessage.clear()
-            readPickedDimensions(uri)
-            currentFormat = contentResolver.openInputStream(uri)?.use {
-                ImageReencoder.getImageFormat(it)
+            pickButton.isEnabled = false
+            applyButton.isEnabled = false
+            pickedUri = null
+            pickedWidth = 0
+            pickedHeight = 0
+            currentFormat = null
+            updateResize()
+            fileInfoText.setText(R.string.loading)
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                val (name, format, sizeBytes) = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                    val format = contentResolver.openInputStream(uri)?.use { ImageReencoder.getImageFormat(it) }
+                    Triple(uriBaseName(uri.displayName(this@KurobaActivity)), format, uri.fileSize(this@KurobaActivity))
+                }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    fileInfoText.setText(R.string.load_failed)
+                    return@launch
+                }
+                pickedRotation = withContext(Dispatchers.IO) {
+                    ImageReencoder.exifRotationDegrees(contentResolver, uri)
+                }
+                pickedUri = uri
+                pickedWidth = bounds.outWidth
+                pickedHeight = bounds.outHeight
+                currentFormat = format
+                name?.let { fileNameInput.setText(it) }
+                val size = if (sizeBytes > 0) ", ${formatBytes(sizeBytes)}" else ""
+                fileInfoText.text = getString(R.string.file_info, "${pickedWidth}×$pickedHeight$size")
+                updateResize()
+                applyButton.isEnabled = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fileInfoText.setText(R.string.load_failed)
+            } finally {
+                pickButton.isEnabled = true
+                updateExtLabel()
             }
-            uriBaseName(uri.displayName(this))?.let {
-                fileNameInput.setText(it)
-            }
-            val parts = ArrayList<String>()
-            if (pickedWidth > 0 && pickedHeight > 0) {
-                parts.add("${pickedWidth}×${pickedHeight}")
-            }
-            val sizeBytes = uri.fileSize(this)
-            if (sizeBytes > 0) {
-                parts.add(formatBytes(sizeBytes))
-            }
-            fileInfoText.text = if (parts.isEmpty()) {
-                ""
-            } else {
-                getString(R.string.file_info, parts.joinToString(", "))
-            }
-            updateExtLabel()
-            updateReduceLabel(reduceBar.progress)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_kuroba)
-        findViewById<View>(android.R.id.content).applySystemBarInsets(
-            extraTopPx = (24 * resources.displayMetrics.density).toInt(),
-            extraBottomPx = (16 * resources.displayMetrics.density).toInt()
-        )
+        setupScreenHeader()
         val options = KurobaOptionsStore.load(this)
 
         statusText = findViewById(R.id.kuroba_status)
@@ -108,9 +121,7 @@ class KurobaActivity : ComponentActivity() {
         qualityRow = findViewById(R.id.quality_row)
         qualityValue = findViewById(R.id.quality_value)
         qualityBar = findViewById(R.id.quality_bar)
-        reduceRow = findViewById(R.id.reduce_row)
-        reduceValue = findViewById(R.id.reduce_value)
-        reduceBar = findViewById(R.id.reduce_bar)
+        resize = ResizeControl(findViewById(R.id.reduce_row), options.reducePercent)
 
         fileNameInput.setText(options.fileName)
         checksumSwitch.isChecked = options.changeChecksum
@@ -136,18 +147,7 @@ class KurobaActivity : ComponentActivity() {
             override fun onStopTrackingTouch(bar: SeekBar) {}
         })
 
-        reduceBar.progress = options.reducePercent
-        updateReduceLabel(reduceBar.progress)
-        reduceBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                updateReduceLabel(progress)
-            }
-
-            override fun onStartTrackingTouch(bar: SeekBar) {}
-
-            override fun onStopTrackingTouch(bar: SeekBar) {}
-        })
-
+        exifSwitch.setOnCheckedChangeListener { _, _ -> updateResize() }
         reencodeGroup.setOnCheckedChangeListener { _, _ -> updateOptionVisibility() }
         updateOptionVisibility()
 
@@ -157,7 +157,10 @@ class KurobaActivity : ComponentActivity() {
 
         pickButton.setOnClickListener { pickMedia.launch("image/*") }
         applyButton.setOnClickListener {
-            lifecycleScope.launch(Dispatchers.IO) { applyToPickedFile() }
+            val uri = pickedUri ?: return@setOnClickListener
+            val options = optionsFromUi()
+            val rotation = if (options.fixExif) pickedRotation else 0f
+            lifecycleScope.launch(Dispatchers.IO) { applyToPickedFile(uri, options, rotation) }
         }
     }
 
@@ -171,7 +174,7 @@ class KurobaActivity : ComponentActivity() {
     private fun updateOptionVisibility() {
         val type = reencodeType()
         qualityRow.visibility = if (type == KurobaOptions.AS_JPEG) View.VISIBLE else View.GONE
-        reduceRow.visibility = if (type == KurobaOptions.AS_IS) View.GONE else View.VISIBLE
+        resize.container.visibility = if (type == KurobaOptions.AS_IS) View.GONE else View.VISIBLE
         updateExtLabel()
     }
 
@@ -202,39 +205,15 @@ class KurobaActivity : ComponentActivity() {
             removeMetadata = metadataSwitch.isChecked,
             reencodeType = reencodeType(),
             jpegQuality = qualityBar.progress + 1,
-            reducePercent = reduceBar.progress
+            reducePercent = resize.percent
         )
     }
 
-    private fun readPickedDimensions(uri: Uri) {
-        try {
-            contentResolver.openInputStream(uri)?.use { stream ->
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeStream(stream, null, bounds)
-                pickedWidth = bounds.outWidth
-                pickedHeight = bounds.outHeight
-            }
-        } catch (e: Exception) {
-            pickedWidth = 0
-            pickedHeight = 0
-        }
+    private fun updateResize() {
+        resize.setSource(pickedWidth, pickedHeight, if (exifSwitch.isChecked) pickedRotation else 0f)
     }
 
-    private fun updateReduceLabel(progress: Int) {
-        val effective = progress.coerceAtMost(MAX_REDUCE_PERCENT)
-        if (pickedWidth > 0 && pickedHeight > 0) {
-            val outW = pickedWidth * (100 - effective) / 100
-            val outH = pickedHeight * (100 - effective) / 100
-            reduceValue.text =
-                getString(R.string.reduce_value_dims, pickedWidth, pickedHeight, outW, outH)
-        } else {
-            reduceValue.text = getString(R.string.reduce_value, 100 - effective)
-        }
-    }
-
-    private suspend fun applyToPickedFile() {
-        val uri = pickedUri ?: return
-        val raw = optionsFromUi()
+    private suspend fun applyToPickedFile(uri: Uri, raw: KurobaOptions, rotate: Float) {
         KurobaOptionsStore.save(this, raw)
         val opts = if (raw.reencodeType == KurobaOptions.AS_IS) {
             raw.copy(jpegQuality = 100, reducePercent = 0)
@@ -250,11 +229,6 @@ class KurobaActivity : ComponentActivity() {
             val resolver = contentResolver
             val sourceFormat = resolver.openInputStream(uri)?.use {
                 ImageReencoder.getImageFormat(it)
-            }
-            val rotate = if (opts.fixExif) {
-                ImageReencoder.exifRotationDegrees(resolver, uri)
-            } else {
-                0f
             }
             val decodeOptions = BitmapFactory.Options().apply { inMutable = true }
             val decoded = resolver.openInputStream(uri)?.use {
@@ -299,7 +273,4 @@ class KurobaActivity : ComponentActivity() {
         savedMessage.show(getString(R.string.saved))
     }
 
-    companion object {
-        private const val MAX_REDUCE_PERCENT = 95
-    }
 }

@@ -1,0 +1,5 @@
+<resources>
+    <style name="HomeContent">
+        <item name="android:layout_width">540dp</item>
+    </style>
+</resources>

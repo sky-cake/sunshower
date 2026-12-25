@@ -4,6 +4,8 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
+    <include layout="@layout/screen_header" />
+
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -12,16 +14,16 @@
 
         <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent">
+            android:layout_height="wrap_content">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center_vertical"
                 android:orientation="vertical"
                 android:padding="16dp">
 
                 <TextView
+                    style="@style/SectionLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/file_name_label"
@@ -62,34 +64,38 @@
 
                 <CheckBox
                     android:id="@+id/change_checksum_switch"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
+                    android:minHeight="48dp"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="16dp"
                     android:text="@string/change_checksum" />
 
                 <CheckBox
                     android:id="@+id/fix_exif_switch"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:minHeight="48dp"
                     android:text="@string/fix_exif" />
 
                 <CheckBox
                     android:id="@+id/remove_metadata_switch"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:minHeight="48dp"
                     android:text="@string/remove_metadata" />
 
                 <TextView
+                    style="@style/SectionLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="24dp"
+                    android:layout_marginTop="16dp"
                     android:text="@string/reencode_label"
                     android:textSize="18sp" />
 
                 <RadioGroup
                     android:id="@+id/reencode_group"
+                    android:background="@drawable/popup_card"
+                    android:padding="8dp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
@@ -97,23 +103,27 @@
 
                     <RadioButton
                         android:id="@+id/reencode_as_is"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:minHeight="48dp"
                         android:layout_height="wrap_content"
                         android:checked="true"
                         android:text="@string/reencode_as_is" />
 
                     <RadioButton
                         android:id="@+id/reencode_as_jpeg"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:minHeight="48dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="16dp"
                         android:text="@string/reencode_jpeg" />
 
                     <RadioButton
                         android:id="@+id/reencode_as_png"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:minHeight="48dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="16dp"
                         android:text="@string/reencode_png" />
                 </RadioGroup>
 
@@ -132,6 +142,7 @@
 
                     <TextView
                         android:id="@+id/quality_value"
+                        android:textColor="@color/accent"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
@@ -139,39 +150,14 @@
 
                     <SeekBar
                         android:id="@+id/quality_bar"
+                        android:minHeight="48dp"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
                         android:max="99" />
                 </LinearLayout>
 
-                <LinearLayout
-                    android:id="@+id/reduce_row"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/reduce_label"
-                        android:textSize="18sp" />
-
-                    <TextView
-                        android:id="@+id/reduce_value"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textSize="16sp" />
-
-                    <SeekBar
-                        android:id="@+id/reduce_bar"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:max="100" />
-                </LinearLayout>
+                <include layout="@layout/reduce_row" />
             </LinearLayout>
         </FrameLayout>
     </ScrollView>
@@ -186,11 +172,13 @@
 
         <TextView
             android:id="@+id/kuroba_status"
+            style="@style/Status"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content" />
 
         <TextView
             android:id="@+id/kuroba_file_info"
+            android:textColor="@color/text_dim"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
@@ -201,7 +189,7 @@
             android:layout_height="wrap_content"
             android:orientation="horizontal"
             android:paddingTop="8dp"
-            android:paddingBottom="8dp">
+            android:paddingBottom="16dp">
 
             <Button
                 android:id="@+id/kuroba_pick_button"
@@ -212,9 +200,10 @@
 
             <Button
                 android:id="@+id/kuroba_apply_button"
+                style="@style/ActionButton.Primary"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
+                android:layout_marginStart="10dp"
                 android:layout_weight="1"
                 android:enabled="false"
                 android:text="@string/kuroba_apply" />

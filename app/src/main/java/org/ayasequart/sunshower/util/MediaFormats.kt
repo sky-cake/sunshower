@@ -19,3 +19,14 @@ fun durationTextPrecise(durationUs: Long): String? {
     val tenths = durationUs / 100_000L
     return "%d:%02d.%d".format(Locale.US, tenths / 600, (tenths / 10) % 60, tenths % 10)
 }
+
+fun trimTimestamp(timeUs: Long): String {
+    val ms = timeUs / 1000
+    val minutes = ms / 60_000
+    val seconds = ms / 1000 % 60
+    return if (minutes >= 60) {
+        "%d:%02d:%02d.%03d".format(Locale.US, minutes / 60, minutes % 60, seconds, ms % 1000)
+    } else {
+        "%d:%02d.%03d".format(Locale.US, minutes, seconds, ms % 1000)
+    }
+}
